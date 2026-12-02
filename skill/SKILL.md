@@ -3,7 +3,7 @@ name: importer
 description: Use when the owner wants to bring ChatGPT, Claude, Claude Code or Hermes data into Wizard.
 version: 0.1.0
 author: Oscar (oscarhenrycollins), Hermes Agent
-license: GPL-3.0-only
+license: MIT
 platforms: [linux, macos]
 metadata:
   hermes:

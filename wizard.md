@@ -6,7 +6,7 @@ type: service
 category: app
 version: 0.1.13
 summary: Bring your ChatGPT, Claude, Claude Code or Hermes memories, chats, skills and personality into your Wizard.
-license: GPL-3.0-only
+license: MIT
 source: https://github.com/humanitylabs-org/wizard-importer
 runtime:
   kind: runtipi
