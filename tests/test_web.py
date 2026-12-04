@@ -202,5 +202,25 @@ console.log(JSON.stringify(out));""".replace('globalThis.S', 'S').replace('const
         run = piece('async function runImport', 'async function sendImport')
         self.assertIn("schedules: sc.history && c.schedules.size ? [...c.schedules] : undefined", run)
 
+class EmbeddedTests(unittest.TestCase):
+    """Onboarding (the Welcome's and Mac setup's "Bring what your old AI knows") shows this screen inside its card."""
+
+    def test_embedded_without_the_shell_says_nothing_is_wrong(self):
+        boot = JS[JS.index('/* ---------------- boot'):]
+        self.assertIn("else if (!EMBEDDED) say('Wizard system functions are unavailable", boot)
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_tells_the_onboarding_step_only_the_screen_name(self):
+        tell = piece('function tellHost', '\n}') + '\n}'
+        got = node("""const posted = []; const S = { view: 'done', imports: [{ state: 'imported', secret: 'x' }, { state: 'failed' }] };
+const cameIn = i => ['imported', 'partly'].includes(i.state);
+for (const EMBEDDED of [true, false]) { const window = { parent: { postMessage: (m, o) => posted.push([m, o]) } };
+""" + tell + """
+tellHost(); }
+console.log(JSON.stringify(posted));""")
+        self.assertEqual(got, [[{'source': 'wizard-importer', 'view': 'done', 'imported': 1}, '*']])
+
+
+
 if __name__ == '__main__':
     unittest.main()

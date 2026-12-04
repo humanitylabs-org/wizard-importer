@@ -433,6 +433,7 @@ function render() {
     h('span', { class: 'imp-back-sp' }));
   screen.replaceChildren(h('div', { class: 'imp-stage' }, top, ...[].concat(body).filter(Boolean)));
   if (v === 'guide') renderUploads();
+  if (typeof tellHost === 'function') tellHost();
 }
 function banner() {
   const st = S.status;
@@ -688,14 +689,22 @@ function doneView() {
 }
 
 /* ---------------- boot ---------------- */
-// Inside the Welcome card (Setup's Bring your AI step) the card already carries the title.
-if (new URLSearchParams(location.search).get('embedded') === '1') document.documentElement.dataset.embedded = '1';
+// Inside an onboarding step (the Welcome's or Mac setup's "Bring what your old AI knows") the card already carries the
+// title, and it tells that step which screen shows, so its own Continue waits while a scan or an import runs and turns
+// primary once something came in. Only the screen's name goes out, never what is in it.
+const EMBEDDED = new URLSearchParams(location.search).get('embedded') === '1';
+if (EMBEDDED) document.documentElement.dataset.embedded = '1';
+function tellHost() {
+  if (!EMBEDDED || window.parent === window) return;
+  try { window.parent.postMessage({ source: 'wizard-importer', view: S.view, imported: S.imports.filter(cameIn).length }, '*'); } catch (e) { /* no host */ }
+}
 for (const ev of ['dragover', 'drop']) document.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop' && e.dataTransfer && e.dataTransfer.files.length) { if (S.view !== 'guide') { S.source = S.source || 'other'; go('guide'); } addFiles(e.dataTransfer.files); } });
 $('file').addEventListener('change', e => { addFiles(e.target.files); e.target.value = ''; });
 if (WA) {
-  WA.ready({ name: 'importer', version: '0.1.13' });
+  WA.ready({ name: 'importer', version: '0.1.14' });
   WA.back.register({ canGoBack: () => S.view !== 'home', back });
-} else say('Wizard system functions are unavailable. Open the Importer through Wizard.', true);
+} else if (!EMBEDDED) say('Wizard system functions are unavailable. Open the Importer through Wizard.', true);
+// Mac setup shows this screen before Wizard's own window exists (no shell, so no WizardApp): it works on its own there.
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.view === 'guide') poll(); });
 S.waiting = loadWaiting();
 if (S.waiting && Date.now() - S.waiting.since > 8 * 24 * 3600 * 1000) { S.waiting = null; saveWaiting(); }
