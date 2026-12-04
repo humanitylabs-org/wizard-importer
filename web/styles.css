@@ -54,6 +54,8 @@
 .imp-knows { margin: 0 auto 8px; max-width: 34em; }
 .imp-ready { margin-bottom: var(--wz-space-2); }
 html[data-embedded="1"] .wz-head { display: none; }
+/* The onboarding step around it shows its own step dots: only the Importer's Back stays. */
+html[data-embedded="1"] .imp-dots { visibility: hidden; }
 /* One-colour brand marks (ChatGPT, Hermes) are drawn dark: show them light on dark skins. */
 html[data-color-scheme="dark"] .imp-mark.mono img { filter: invert(1); }
 .wz-sec > .wz-actions { padding-left: 8px; }
