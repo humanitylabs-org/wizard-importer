@@ -241,7 +241,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/status':
                 return self.send(200, status())
             if path == '/api/sources':
-                return self.send(200, Agent.call('GET', '/sources', timeout=60))
+                # short-preview (issue 23): the screen shows the one short preview only when on (always when embedded)
+                return self.send(200, {**Agent.call('GET', '/sources', timeout=60), 'short_preview': switch_on('short-preview')})
             if path == '/api/progress':
                 scan_id = (parse_qs(urlsplit(self.path).query).get('scan_id') or [''])[0]
                 if not SCAN_ID.fullmatch(scan_id):
@@ -340,7 +341,12 @@ import threading as _sw_threading
 from pathlib import Path as _SwPath
 from urllib.parse import urlsplit as _sw_urlsplit
 
-SWITCHES = []
+SWITCHES = [
+    {'id': 'short-preview', 'name': 'One short preview',
+     'description': "Here's what we found is one short list: what it knows about you is chosen in a sheet with Choose, "
+                    'like skills, and Bring it in stays on screen without scrolling. Inside onboarding it is always on.',
+     'default': False, 'issues': ['humanitylabs-org/wizard-importer#23']},
+]
 # Switches that were approved and removed (now always on): their stored value is cleared at startup.
 RETIRED_SWITCHES = ('hermes-history',)  # Bring your Wizard, humanitylabs-org/wizard-agent-service#544
 _SW_CONTRACT = 'wizard.app-switches/1'

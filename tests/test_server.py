@@ -155,7 +155,7 @@ class ServerTests(unittest.TestCase):
 
     def test_bring_your_wizard_is_on_for_everyone(self):
         """Bring your Wizard (wizard-agent-service issue 544, approved): no switch; the history flag always goes through."""
-        self.assertEqual(self.mod.SWITCHES, [])
+        self.assertEqual([x['id'] for x in self.mod.SWITCHES], ['short-preview'])
         self.assertNotIn('history', self.req('GET', '/api/sources')[1])
         code, body = self.req('POST', '/api/scan', {'path': 'Inbox/h.zip'})
         self.assertEqual((code, body['echo']), (200, {'path': 'Inbox/h.zip'}))
@@ -165,6 +165,14 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(body['echo'], {'path': 'Inbox/h.zip'})
         self.req('POST', '/api/import', {'import_id': 'a', 'chats': True, 'schedules': ['brief']})
         self.assertEqual(json.loads(FakeDashboard.calls[-1][3]), {'import_id': 'a', 'chats': True, 'schedules': ['brief']})
+
+    def test_short_preview_switch_is_off_by_default_and_reaches_the_screen(self):
+        """Issue 23: the one short preview is behind the short-preview app switch, linked to its issue."""
+        self.assertEqual([(x['id'], x['default'], x['issues']) for x in self.mod.SWITCHES],
+                         [('short-preview', False, ['humanitylabs-org/wizard-importer#23'])])
+        self.assertIs(self.req('GET', '/api/sources')[1]['short_preview'], False)
+        (Path(self.switch_dir) / 'switches.json').write_text(json.dumps({'short-preview': True}))
+        self.assertIs(self.req('GET', '/api/sources')[1]['short_preview'], True)
 
     def test_a_stored_value_of_the_removed_switch_is_cleared(self):
         f = Path(self.switch_dir) / 'switches.json'
