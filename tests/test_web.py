@@ -202,6 +202,40 @@ console.log(JSON.stringify(out));""".replace('globalThis.S', 'S').replace('const
         run = piece('async function runImport', 'async function sendImport')
         self.assertIn("schedules: sc.history && c.schedules.size ? [...c.schedules] : undefined", run)
 
+class PreviewChooseTests(unittest.TestCase):
+    """Jan, 4 Dec: the preview is one short list. What it knows about you is chosen in a sheet like skills, and
+    Bring it in is always in sight, on the preview and on both sheets."""
+
+    def test_facts_are_chosen_in_a_sheet_not_listed_on_the_preview(self):
+        preview = piece('function previewView', 'function sheetFoot')
+        self.assertNotIn('imp-fact', preview)
+        self.assertNotIn('Review them below', preview)
+        self.assertIn("onclick: pickFacts, text: 'Choose'", preview)
+        self.assertIn("onclick: pickSkills, text: 'Choose'", preview)
+
+    def test_both_sheets_use_the_same_rows_and_end_with_bring_it_in(self):
+        for fn in ('function pickFacts', 'function pickSkills'):
+            body = piece(fn, '\n}\n')
+            self.assertIn('pickRow(', body)
+            self.assertIn('sheetFoot()', body)
+        foot = piece('function sheetFoot', '\n}\n')
+        self.assertIn("closeSheet(); runImport();", foot)
+        self.assertIn("text: 'Bring it in'", foot)
+        css = (ROOT / 'web/styles.css').read_text()
+        self.assertIn('.imp-sheet-foot { position: sticky;', css)
+        self.assertIn('.imp-foot { position: sticky;', css)
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_unticking_every_fact_leaves_about_out(self):
+        row = piece('function pickFacts', '\n}\n')
+        got = node("""const c = { facts: [{ text: 'a', on: true }, { text: 'b', on: true }], about: true };
+const toggles = [];
+const pickRow = (on, t, l, toggle) => toggles.push(toggle);
+const h = () => ({}); const openSheet = b => b(); const sheetFoot = () => null; const S = { choice: c };
+""" + row + """\n}\npickFacts(); toggles[0](); const one = c.about; toggles[1](); console.log(JSON.stringify([one, c.about, c.facts.map(f => f.on)]));""")
+        self.assertEqual(got, [True, False, [False, False]])
+
+
 class EmbeddedTests(unittest.TestCase):
     """Onboarding (the Welcome's and Mac setup's "Bring what your old AI knows") shows this screen inside its card."""
 

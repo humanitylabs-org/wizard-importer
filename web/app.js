@@ -585,7 +585,7 @@ function previewView() {
   const sc = S.scan, c = S.choice, n = sc.counts;
   const found = [n.chats && plural(n.chats, 'chat'), n.memories && plural(n.memories, 'memory', 'memories'), n.projects && plural(n.projects, 'project'),
     n.skills && plural(n.skills, 'skill'), n.custom_instructions && (sc.kind === 'chatgpt' ? 'custom instructions' : plural(n.custom_instructions, 'instruction file')),
-    n.facts && plural(n.facts, 'fact'), sc.personality && sc.personality.found && 'personality'].filter(Boolean);
+    n.facts && plural(n.facts, 'fact'), sc.personality && sc.personality.found && !sc.history && 'personality'].filter(Boolean);
   const out = [h('h1', { class: 'imp-h1', text: 'Here’s what we found' }),
     h('p', { class: 'imp-sub', 'data-found': '', text: found.join(' · ') || 'Nothing to bring in.' }), banner()];
   if (intoList().length) out.push(h('button', { class: 'imp-src imp-into', type: 'button', 'data-into': S.dest || 'here', onclick: pickDest }, mark(G.hermes),
@@ -601,7 +601,8 @@ function previewView() {
     hist ? `Saved as History your Wizard can search${hist.memories_as_of ? `, memories as of ${hist.memories_as_of}` : ''}.` : 'Saved as files your Wizard can search.'));
   if (sc.new_skill_count) opts.push(option('skills', 'Skills', `${c.allSkills ? 'All' : fmt(c.skillNames.size) + ' of'} ${plural(sc.new_skill_count, 'new skill')}${c.allSkills ? '' : ' chosen'}${hist ? ', as documents to read, not active skills' : ''}.${sc.skills_already_here ? ` ${fmt(sc.skills_already_here)} it already has are skipped.` : ''}`,
     h('button', { class: 'wz-button secondary imp-small imp-pick', type: 'button', onclick: pickSkills, text: 'Choose' })));
-  if (c.facts.length) opts.push(option('about', 'What I know about you', `${fmt(c.facts.filter(f => f.on).length)} of ${plural(c.facts.length, 'fact')} chosen. Review them below.`));
+  if (c.facts.length) opts.push(option('about', 'What I know about you', `${fmt(c.facts.filter(f => f.on).length)} of ${plural(c.facts.length, 'fact')} chosen.`,
+    h('button', { class: 'wz-button secondary imp-small imp-pick', type: 'button', 'data-pick': 'about', onclick: pickFacts, text: 'Choose' })));
   if (n.facts) opts.push(option('store', 'Fact store', `${plural(n.facts, 'fact')} from its long-term memory`
     + (hist ? ', dated and ranked below what your Wizard learns itself.' : sc.fact_store && sc.fact_store.here ? `, added to the ${fmt(sc.fact_store.here)} already here.` : '.')));
   if (sc.personality && sc.personality.found && !hist) opts.push(option('personality', 'Personality', sc.personality.here === 'custom'
@@ -613,37 +614,39 @@ function previewView() {
     h('ul', { class: 'wz-list' }, jobs.map(j => h('li', {}, h('button', { class: 'wz-row', type: 'button', 'data-job': j.id, disabled: !j.can_import || undefined,
       'aria-pressed': String(c.schedules.has(j.id)), onclick: () => { if (c.schedules.has(j.id)) c.schedules.delete(j.id); else c.schedules.add(j.id); render(); } },
       check(), h('span', { class: 'wz-main' }, h('b', { text: j.name }), h('small', { text: j.can_import ? [j.when, j.prompt].filter(Boolean).join(' · ') : `Stays behind: ${j.why_not}` }))))))));
-  if (c.about) {
-    const cards = c.facts.map((f, i) => {
-      const box = h('textarea', { class: 'imp-fact-t', rows: '1', 'aria-label': `Fact ${i + 1}`, spellcheck: 'true' });
-      box.value = f.text;
-      box.addEventListener('input', () => { f.text = box.value; fit(box); });
-      requestAnimationFrame(() => fit(box));
-      return h('li', { class: 'imp-fact' + (f.on ? '' : ' off') },
-        h('button', { class: 'imp-fact-c', type: 'button', 'aria-pressed': String(f.on), 'aria-label': f.on ? 'Keep (tap to leave out)' : 'Left out (tap to keep)', onclick: () => { f.on = !f.on; render(); } }, check()),
-        box,
-        h('button', { class: 'imp-fact-x', type: 'button', 'aria-label': 'Delete this fact', onclick: () => { c.facts.splice(i, 1); render(); } }, svg('M6 6l12 12M18 6L6 18')));
-    });
-    out.push(h('div', { class: 'imp-card' }, h('h2', { text: 'What I know about you' }),
-      h('p', { class: 'imp-muted', text: 'Untick or edit anything. Only ticked facts are saved.' }),
-      h('ul', { class: 'imp-facts-list' }, cards),
-      h('button', { class: 'imp-link', type: 'button', onclick: () => { c.facts.push({ text: '', on: true }); render(); requestAnimationFrame(() => { const t = screen.querySelectorAll('.imp-fact-t'); t[t.length - 1]?.focus(); }); }, text: '+ Add a fact' })));
-  }
   const ro = S.status && S.status.read_only;
-  out.push(h('button', { class: 'wz-button imp-primary', type: 'button', id: 'import', disabled: ro || !opts.length || undefined, onclick: runImport, text: ro ? 'Preview only: nothing is saved' : 'Bring it in' }));
+  out.push(h('div', { class: 'imp-foot' }, h('button', { class: 'wz-button imp-primary', type: 'button', id: 'import', disabled: ro || !opts.length || undefined, onclick: runImport, text: ro ? 'Preview only: nothing is saved' : 'Bring it in' })));
   return out;
+}
+/* The foot of a Choose sheet: Bring it in is always in sight, whatever the list's length. */
+function sheetFoot() {
+  const ro = S.status && S.status.read_only;
+  return h('div', { class: 'imp-sheet-foot' }, h('button', { class: 'wz-button secondary', type: 'button', onclick: closeSheet, text: 'Done' }),
+    h('button', { class: 'wz-button', type: 'button', 'data-sheet-import': '1', disabled: ro || undefined, onclick: () => { closeSheet(); runImport(); }, text: 'Bring it in' }));
+}
+/* Choose rows: the same checklist for skills and for what it knows about you. */
+function pickRow(on, title, line, toggle) {
+  return h('li', {}, h('button', { class: 'wz-row', type: 'button', 'aria-pressed': String(on), onclick: e => { const now = toggle(); e.currentTarget.setAttribute('aria-pressed', String(now)); } },
+    check(), h('span', { class: 'wz-main' }, h('b', { text: title }), line ? h('small', { text: line }) : null)));
+}
+function pickFacts() {
+  const c = S.choice;
+  openSheet(() => [h('h2', { id: 'sheet-h', text: 'What I know about you' }),
+    h('p', { class: 'imp-muted', text: 'Only ticked facts are saved.' }),
+    h('ul', { class: 'wz-list imp-pick-list' }, c.facts.map(f => pickRow(f.on, f.text, '', () => { f.on = !f.on; c.about = c.facts.some(x => x.on); return f.on; }))),
+    sheetFoot()]);
 }
 function pickSkills() {
   const sc = S.scan, c = S.choice;
   openSheet(() => [h('h2', { id: 'sheet-h', text: 'Skills to bring in' }),
-    h('ul', { class: 'wz-list' }, sc.new_skills.map(s => h('li', {}, h('button', { class: 'wz-row', type: 'button', 'aria-pressed': String(c.skillNames.has(s.name)), onclick: e => {
-      c.allSkills = false;
-      if (c.skillNames.has(s.name)) c.skillNames.delete(s.name); else c.skillNames.add(s.name);
-      e.currentTarget.setAttribute('aria-pressed', String(c.skillNames.has(s.name))); c.skills = c.skillNames.size > 0;
-    } }, check(), h('span', { class: 'wz-main' }, h('b', { text: s.name }),
-      h('small', { text: (s.description || 'No description') + (s.left_behind && s.left_behind.length ? ` (leaves behind ${plural(s.left_behind.length, 'file')} that look like keys)` : '') })))))),
+    h('ul', { class: 'wz-list imp-pick-list' }, sc.new_skills.map(s => pickRow(c.skillNames.has(s.name), s.name,
+      (s.description || 'No description') + (s.left_behind && s.left_behind.length ? ` (leaves behind ${plural(s.left_behind.length, 'file')} that look like keys)` : ''), () => {
+        c.allSkills = false;
+        if (c.skillNames.has(s.name)) c.skillNames.delete(s.name); else c.skillNames.add(s.name);
+        c.skills = c.skillNames.size > 0; return c.skillNames.has(s.name);
+      }))),
     sc.more_new_skills ? h('p', { class: 'imp-muted', text: `${fmt(sc.more_new_skills)} more are not listed: they come in only while you leave every skill chosen.` }) : null,
-    h('div', { class: 'wz-actions' }, h('button', { class: 'wz-button', type: 'button', onclick: closeSheet, text: 'Done' }))]);
+    sheetFoot()]);
 }
 /* The "What I know about you" line: saved = always-on memory + the long-term fact store (when memory has no room). */
 function aboutLine(a) {
@@ -713,4 +716,4 @@ refresh().then(() => {
   // Came back while waiting for an export: straight to that guide, still watching.
   if (S.waiting && G[S.waiting.source] && S.view === 'home') { S.source = S.waiting.source; go('guide'); poll(); mailProbe().then(() => mailLook(true)); }
 });
-window.__importer = { S, render, go, startScan, refresh, plainError, localTitle };
+window.__importer = { S, render, go, startScan, refresh, plainError, localTitle, openGuide };
