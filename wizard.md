@@ -4,7 +4,7 @@ id: importer
 name: Importer
 type: service
 category: app
-version: 0.1.13
+version: 0.1.14
 summary: Bring your ChatGPT, Claude, Claude Code or Hermes memories, chats, skills and personality into your Wizard.
 license: MIT
 source: https://github.com/humanitylabs-org/wizard-importer
