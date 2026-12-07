@@ -202,5 +202,72 @@ console.log(JSON.stringify(out));""".replace('globalThis.S', 'S').replace('const
         run = piece('async function runImport', 'async function sendImport')
         self.assertIn("schedules: sc.history && c.schedules.size ? [...c.schedules] : undefined", run)
 
+class PreviewChooseTests(unittest.TestCase):
+    """Issue 23 (switch short-preview; always when embedded): the preview is one short list. What it knows about you is
+    chosen in a sheet like skills, and Bring it in is always in sight, on the preview and on both sheets. Switch off:
+    today's preview, every fact as an editable card."""
+
+    def test_facts_are_chosen_in_a_sheet_when_short_and_listed_when_off(self):
+        preview = piece('function previewView', 'function factCards')
+        self.assertIn('const short = shortPreview();', preview)
+        self.assertIn("onclick: pickFacts, text: 'Choose'", preview)
+        self.assertIn("onclick: pickSkills, text: 'Choose'", preview)
+        self.assertIn("if (c.about && !short) out.push(factCards(c));", preview)
+        self.assertIn("out.push(short ? h('div', { class: 'imp-foot' }, go) : go);", preview)
+        self.assertIn('Review them below', preview)
+        self.assertIn('imp-fact-t', piece('function factCards', 'function sheetFoot'))
+
+    def test_short_preview_is_the_switch_or_embedded(self):
+        self.assertIn("const shortPreview = () => EMBEDDED || !!(S.status && S.status.short_preview);", JS)
+        self.assertIn("short_preview: sources.short_preview === true", JS)
+
+    def test_both_sheets_use_the_same_rows_and_end_with_bring_it_in(self):
+        for fn in ('function pickFacts', 'function pickSkills'):
+            body = piece(fn, '\n}\n')
+            self.assertIn('pickRow(', body)
+            self.assertIn('sheetFoot()', body)
+        self.assertIn("short ? sheetFoot() : h('div', { class: 'wz-actions' }", piece('function pickSkills', '\n}\n'))
+        foot = piece('function sheetFoot', '\n}\n')
+        self.assertIn("closeSheet(); runImport();", foot)
+        self.assertIn("text: 'Bring it in'", foot)
+        css = (ROOT / 'web/styles.css').read_text()
+        self.assertIn('.imp-sheet-foot { position: sticky;', css)
+        self.assertIn('.imp-foot { position: sticky;', css)
+        self.assertIn('.imp-fact {', css)
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_unticking_every_fact_leaves_about_out(self):
+        row = piece('function pickFacts', '\n}\n')
+        got = node("""const c = { facts: [{ text: 'a', on: true }, { text: 'b', on: true }], about: true };
+const toggles = [];
+const pickRow = (on, t, l, toggle) => toggles.push(toggle);
+const h = () => ({}); const openSheet = b => b(); const sheetFoot = () => null; const S = { choice: c };
+""" + row + """\n}\npickFacts(); toggles[0](); const one = c.about; toggles[1](); console.log(JSON.stringify([one, c.about, c.facts.map(f => f.on)]));""")
+        self.assertEqual(got, [True, False, [False, False]])
+
+
+class EmbeddedTests(unittest.TestCase):
+    """Onboarding (the Welcome's and Mac setup's "Bring what your old AI knows") shows this screen inside its card."""
+
+    def test_embedded_without_the_shell_says_nothing_is_wrong(self):
+        boot = JS[JS.index('/* ---------------- boot'):]
+        self.assertIn("else if (!EMBEDDED) say('Wizard system functions are unavailable", boot)
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_tells_the_onboarding_step_only_the_screen_name(self):
+        tell = piece('function tellHost', '\n}') + '\n}'
+        got = node("""const posted = []; const S = { view: 'done', imports: [{ state: 'imported', secret: 'x' }, { state: 'failed' }] };
+const cameIn = i => ['imported', 'partly'].includes(i.state); const location = { origin: 'http://box' };
+for (const EMBEDDED of [true, false]) { const window = { parent: { postMessage: (m, o) => posted.push([m, o]) } };
+""" + tell + """
+tellHost(); }
+console.log(JSON.stringify(posted));""")
+        self.assertEqual(got, [[{'source': 'wizard-importer', 'view': 'done', 'imported': 1}, 'http://box']])
+
+    def test_open_guide_is_exposed_next_to_start_scan(self):
+        self.assertIn('startScan, refresh, plainError, localTitle, openGuide };', JS)
+
+
+
 if __name__ == '__main__':
     unittest.main()
