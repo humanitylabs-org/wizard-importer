@@ -72,6 +72,44 @@ def serve(handler):
     return server
 
 
+class FakeRelay:
+    """The guest's wizard-mac-bridge as the container sees it: /data/mac-bridge.sock, one line in, one JSON line out."""
+
+    def __init__(self, path):
+        import socket
+        self.path, self.seen, self.state = path, [], {'state': 'idle'}
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(path)
+        self.sock.listen(8)
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def loop(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                line = conn.recv(4096).decode().strip()
+                self.seen.append(line)
+                if line == 'bring-scan':
+                    reply = {'ok': True, 'shared': True, 'found': [
+                        {'id': 'hermes', 'label': 'Hermes', 'chats': 12, 'skills': 2, 'folder': '~/.hermes', 'lastUsed': 1.8e9,
+                         'items': [{'kind': 'chat', 'name': 'Trip'}], 'worth': True, 'app': False, 'secret': 'x'},
+                        {'id': 'chatgpt', 'label': 'ChatGPT', 'app': True},
+                        {'id': 'evil', 'label': 'Evil', 'app': True}]}
+                elif line.startswith('bring-pack '):
+                    self.state = {'state': 'done', 'ids': ['hermes'], 'done': ['Hermes on this Mac.zip', '../x.zip']}
+                    reply = {'ok': True, 'state': 'packing'}
+                elif line == 'bring-status':
+                    reply = self.state
+                elif line == 'bring-clean':
+                    reply = {'ok': True, 'removed': 1}
+                else:
+                    reply = {'ok': False, 'error': 'refused'}
+                conn.sendall(json.dumps(reply).encode() + b'\n')
+
+
 class ServerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -201,6 +239,49 @@ class ServerTests(unittest.TestCase):
         code, body = self.req('POST', '/mcp', {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'importer_sources'}})
         self.assertFalse(body['result']['isError'])
         self.assertEqual(body['result']['structuredContent']['files'], [])
+
+
+    # ---- On this Mac: the section shows only with the guest relay; only the four bring commands go through it ----
+    def mac(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix='importer-mac-')
+        self.mod.MAC_SOCK = Path(self.tmp) / 'mac-bridge.sock'
+        self.mod.Mac.scan_cache = {}
+        return str(self.mod.MAC_SOCK)
+
+    def test_no_relay_hides_the_section(self):
+        self.mac()
+        self.assertEqual(self.req('GET', '/api/mac'), (200, {'available': False}))
+
+    def test_scan_shows_what_the_mac_has_and_nothing_else(self):
+        relay = FakeRelay(self.mac())
+        code, body = self.req('GET', '/api/mac')
+        self.assertEqual((code, body['available'], body['shared']), (200, True, True))
+        ids = [f['id'] for f in body['found']]
+        self.assertEqual(ids, ['hermes', 'chatgpt'])
+        self.assertNotIn('secret', body['found'][0])
+        self.assertEqual(body['found'][0]['chats'], 12)
+        self.assertEqual(body['found'][1]['url'], 'https://chatgpt.com/#settings/DataControls')
+        self.req('GET', '/api/mac')
+        self.assertEqual(relay.seen.count('bring-scan'), 1)       # cached a minute
+        self.req('GET', '/api/mac?fresh=1')
+        self.assertEqual(relay.seen.count('bring-scan'), 2)
+
+    def test_pack_then_status_gives_inbox_paths(self):
+        relay = FakeRelay(self.mac())
+        self.assertEqual(self.req('POST', '/api/mac/pack', {'ids': ['chatgpt']})[0], 400)
+        self.assertEqual(self.req('POST', '/api/mac/pack', {'ids': 'hermes'})[0], 400)
+        self.assertEqual(self.req('POST', '/api/mac/pack', {'ids': ['hermes']}, headers={'X-Wizard-Request': ''})[0], 403)
+        code, body = self.req('POST', '/api/mac/pack', {'ids': ['hermes', 'hermes']})
+        self.assertEqual((code, body['state'], body['paths']), (200, 'done', ['Inbox/Hermes on this Mac.zip']))
+        self.assertIn('bring-pack hermes', relay.seen)
+        self.assertEqual(self.req('GET', '/api/mac/status')[1]['paths'], ['Inbox/Hermes on this Mac.zip'])
+        self.assertEqual(self.req('POST', '/api/mac/clean', {}), (200, {'removed': 1}))
+
+    def test_status_without_relay_is_a_plain_error(self):
+        self.mac()
+        code, body = self.req('GET', '/api/mac/status')
+        self.assertEqual((code, body['reason']), (503, 'no_bridge'))
 
 
 class PackageTests(unittest.TestCase):

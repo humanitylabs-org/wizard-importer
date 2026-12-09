@@ -157,3 +157,16 @@ html[data-color-scheme="dark"] .imp-mark.mono img { filter: invert(1); }
   background: var(--wz-panel); border-top: 1px solid var(--line); }
 .imp-sheet-foot .wz-button:last-child { min-width: 9em; }
 .imp-pick-list .wz-main b { font-weight: 500; white-space: normal; }
+/* On this Mac (WizardOS Desktop): Hermes and Claude Code on the Mac, ticked here and brought in one by one. */
+.imp-mac { display: grid; gap: 10px; }
+.imp-mac-title { margin: 4px 0 0; font-size: var(--wz-text-sm); font-weight: 650; color: var(--ink-3); text-transform: uppercase; letter-spacing: .04em; }
+.imp-mac-row { border: 1px solid var(--line); border-radius: var(--r); background: var(--fill); }
+.imp-mac-row.on { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.imp-mac-head { display: flex; align-items: center; gap: 4px; padding-right: 10px; }
+.imp-mac-head .imp-src { border: 0; background: transparent; }
+.imp-mac-where { font-size: var(--wz-text-xs, 12px) !important; }
+.imp-mac-tick[aria-pressed="true"] i { background: var(--accent); border-color: var(--accent); transform: scale(1.04); }
+.imp-mac-tick[aria-pressed="true"] svg { opacity: 1; }
+.imp-mac-items { list-style: none; margin: 0; padding: 0 16px 12px 68px; display: grid; gap: 3px; max-height: 220px; overflow: auto; color: var(--ink-2, var(--ink)); font-size: var(--wz-text-sm); }
+.imp-mac-items li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imp-mac-items .imp-mac-h { margin-top: 6px; color: var(--ink-3); font-weight: 650; }

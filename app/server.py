@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent if '__file__' in globals() else Path(os.environ.get('APP_ROOT', '.')).resolve()
 APP_ID = 'importer'
-VERSION = '0.1.15'
+VERSION = '0.1.16'
 STATIC_TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
                 '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml'}
 HERMES_URL = (os.environ.get('WIZARD_IMPORTER_HERMES_URL', '') or 'http://hermes-agent:9119').rstrip('/')
@@ -30,6 +30,21 @@ HERMES_PASSWORD = os.environ.get('HERMES_DASHBOARD_BASIC_AUTH_PASSWORD', '')
 ENGINE = '/api/plugins/wizard-os/bring-data'
 MAX_UPLOAD = int(os.environ.get('WIZARD_IMPORTER_MAX_UPLOAD', str(8 * 1024 * 1024 * 1024)))
 MAX_JSON = 256 * 1024
+
+
+# On this Mac (Hermes and Claude Code on the owner's Mac, WizardOS Desktop only). The Mac app counts and packs them
+# (try-wizard next/mac/Shared/BringFromMac.swift, allowlisted: chats, memories, instructions, skills; never sign-ins,
+# keys or settings) into Files › Inbox, where the engine reads them like any export. Containers can't reach the Mac's
+# vsock bridge, so the guest's wizard-mac-bridge (try-wizard next/guest) puts a socket in this app's own data folder
+# and passes only bring-scan / bring-pack / bring-status / bring-clean. No socket (a Linux box, an older Mac): the
+# section is hidden.
+MAC_SOCK = Path(os.environ.get('WIZARD_IMPORTER_MAC_SOCK', '') or Path(os.environ.get('DATA_DIR', '/data')) / 'mac-bridge.sock')
+MAC_SOURCES = ('hermes', 'claude-code')
+# The ChatGPT and Claude apps on the Mac: their chats are in the account, so their row leads to the export page
+# (the same pages web/guides.js links to).
+MAC_APPS = {'chatgpt': 'https://chatgpt.com/#settings/DataControls',
+            'claude': 'https://claude.ai/settings/data-privacy-controls'}
+MAC_SCAN_TTL = 60.0
 
 
 class Problem(Exception):
@@ -105,6 +120,95 @@ class Agent:
                 cls.opener = None
                 raise Problem(503, 'Can’t reach your agent right now.', 'unreachable') from None
         raise Problem(503, 'Your agent did not accept this app’s sign-in.', 'login_rejected')
+
+
+class Mac:
+    """The Mac app's bring-* commands through the guest relay; None when there is no relay or it didn't answer."""
+    lock = threading.Lock()
+    scan_cache = {}
+
+    @staticmethod
+    def ask(command, timeout=60):
+        import socket
+        import stat as _stat
+        try:
+            if not _stat.S_ISSOCK(os.stat(MAC_SOCK).st_mode):
+                return None
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(timeout)
+                sock.connect(str(MAC_SOCK))
+                sock.sendall(command.encode() + b'\n')
+                data = b''
+                while len(data) < 8 * 1024 * 1024:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+            out = json.loads(data.decode(errors='replace').strip() or 'null')
+        except (OSError, ValueError):
+            return None
+        return out if isinstance(out, dict) else None
+
+    @classmethod
+    def view(cls, fresh=False):
+        """What this Mac has, for the On this Mac section (scan cached a minute: counting a big Hermes takes a while)."""
+        if not MAC_SOCK.exists():
+            return {'available': False}
+        import time
+        with cls.lock:
+            if fresh or time.time() - cls.scan_cache.get('at', 0) > MAC_SCAN_TTL:
+                scan = cls.ask('bring-scan', timeout=60)
+                cls.scan_cache = {'at': time.time(), 'scan': scan}
+            scan = cls.scan_cache.get('scan')
+        if not scan or not scan.get('ok'):
+            reason = (scan or {}).get('error') or 'no_bridge'
+            return {'available': False, 'reason': reason}
+        found = []
+        for f in scan.get('found') or []:
+            if not isinstance(f, dict):
+                continue
+            if f.get('id') in MAC_SOURCES and not f.get('app'):
+                found.append({k: f.get(k) for k in ('id', 'label', 'chats', 'skills', 'memories', 'projects', 'bytes',
+                                                    'folder', 'lastUsed', 'items', 'more', 'builtIn', 'worth')})
+            elif f.get('id') in MAC_APPS and f.get('app') is True:
+                found.append({'id': f['id'], 'label': f.get('label') or f['id'], 'app': True, 'url': MAC_APPS[f['id']]})
+        pack = cls.ask('bring-status', timeout=10) or {'state': 'idle'}
+        return {'available': True, 'shared': bool(scan.get('shared')), 'found': found, 'pack': cls.pack_view(pack)}
+
+    @staticmethod
+    def pack_view(pack):
+        done = [n for n in pack.get('done') or [] if isinstance(n, str) and '/' not in n and not n.startswith('.')]
+        out = {'state': pack.get('state') if pack.get('state') in ('idle', 'packing', 'done', 'failed') else 'idle',
+               'done': done, 'paths': ['Inbox/' + n for n in done]}
+        if out['state'] == 'failed':
+            out['error'] = pack.get('error') if isinstance(pack.get('error'), str) else 'Copying from your Mac didn’t work. Try again.'
+        return out
+
+    @classmethod
+    def pack(cls, ids):
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i in MAC_SOURCES for i in ids):
+            raise Problem(400, 'Choose Hermes or Claude Code.')
+        ids = list(dict.fromkeys(ids))
+        reply = cls.ask('bring-pack ' + ','.join(ids), timeout=20)
+        if not reply:
+            raise Problem(409, 'Your Mac isn’t answering. Update WizardOS Desktop, then try again.', 'no_bridge')
+        if not reply.get('ok'):
+            raise Problem(409, 'Your Mac is still copying the last one. Try again in a moment.' if reply.get('error') == 'busy'
+                          else 'Your Mac couldn’t start copying. Try again.', reply.get('error') or '')
+        return cls.status()
+
+    @classmethod
+    def status(cls):
+        pack = cls.ask('bring-status', timeout=10)
+        if pack is None:
+            raise Problem(503, 'Your Mac isn’t answering right now.', 'no_bridge')
+        return cls.pack_view(pack)
+
+    @classmethod
+    def clean(cls):
+        """Remove the zips the Mac made (they hold unscrubbed chats) once their import is finished."""
+        reply = cls.ask('bring-clean', timeout=20) or {}
+        return {'removed': reply.get('removed', 0) if isinstance(reply.get('removed'), int) else 0}
 
 
 def status():
@@ -249,6 +353,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/sources':
                 # short-preview (issue 23): the screen shows the one short preview only when on (always when embedded)
                 return self.send(200, {**Agent.call('GET', '/sources', timeout=60), 'short_preview': switch_on('short-preview')})
+            if path == '/api/mac':
+                fresh = (parse_qs(urlsplit(self.path).query).get('fresh') or [''])[0] == '1'
+                return self.send(200, Mac.view(fresh))
+            if path == '/api/mac/status':
+                return self.send(200, Mac.status())
             if path == '/api/progress':
                 scan_id = (parse_qs(urlsplit(self.path).query).get('scan_id') or [''])[0]
                 if not SCAN_ID.fullmatch(scan_id):
@@ -320,6 +429,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/import':
                 keys = ('import_id', 'chats', 'skills', 'personality', 'facts', 'about', 'dest', 'schedules')
                 return self.send(200, Agent.call('POST', '/import', pick(body, keys)))
+            if path == '/api/mac/pack':
+                return self.send(200, Mac.pack(body.get('ids')))
+            if path == '/api/mac/clean':
+                return self.send(200, Mac.clean())
             if path == '/api/undo':
                 return self.send(200, Agent.call('POST', '/undo', pick(body, ('import_id', 'dest'))))
             raise Problem(404, 'Not found.')
