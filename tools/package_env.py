@@ -23,6 +23,9 @@ def main():
     for field in json.loads((ROOT / 'runtipi/config.json').read_text('utf-8'))['form_fields']:
         var = field['env_variable']
         env[var] = '${%s:-%s}' % (var, DEFAULTS.get(var, ''))
+    # The box-side address Runtipi published the app on (APP_PORT, not always 8799): the Mac window's local route asks
+    # with that Host before any Tailscale sign-in (same as Calendar's WIZARD_LOCAL_HOSTS).
+    env['WIZARD_LOCAL_HOSTS'] = '127.0.0.1:${APP_PORT},localhost:${APP_PORT}'
     compress_payload(compose['services']['importer'])
     path.write_text(yaml.safe_dump(compose, sort_keys=False, width=100000), 'utf-8')
 
