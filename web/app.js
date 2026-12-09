@@ -26,6 +26,8 @@ const S = {
   mail: { state: 'unknown', hits: [] },
   seen: new Set(),         // Files entries already there (only a new arrival continues by itself)
   scanId: null, prog: null, scanStart: 0, moved: 0,  // the running scan: engine progress, when it last moved
+  // On this Mac (WizardOS Desktop): what the Mac has, what the owner ticked, the packed zips still to open, one by one.
+  mac: null, macTicked: new Set(), macPreticked: false, macOpen: new Set(), macQueue: [], macPacked: false, macText: '',
 };
 
 /* ---------------- small DOM helpers ---------------- */
@@ -106,7 +108,7 @@ function go(view) {
   if (view !== S.view && view !== 'scanning') say('');
   S.view = view;
   // An unfinished choice or a running import holds a shell update (it never reloads under the owner).
-  const busy = view === 'preview' || view === 'importing';
+  const busy = view === 'preview' || view === 'importing' || view === 'macpack';
   if (busy && !hold && WA) hold = WA.update.hold('Import not finished');
   if (!busy && hold) { hold.release(); hold = null; }
   render(); screen.scrollTop = 0;
@@ -121,6 +123,10 @@ function back() {
   return false;
 }
 function finish() {
+  // Brought in from the Mac: the next one the owner ticked opens straight at its preview; after the last, the zips the
+  // Mac made go away (they hold unscrubbed chats).
+  if (S.macQueue.length) { macNext(); return; }
+  if (S.macPacked) { S.macPacked = false; api('api/mac/clean', {}).catch(() => { /* they stay in Inbox */ }); }
   // Done leaves the screen (Wizard rule): back to where the owner came from (Setup, Home).
   S.scan = S.result = null; S.view = 'home'; S.dest = ''; S.selfPath = null;
   const left = !!(WA && WA.nav && typeof WA.nav.back === 'function' && WA.nav.back());
@@ -422,15 +428,117 @@ function confirmUndo(entry) {
 function historyScan(source) { return source === 'hermes' && !S.selfPath; }
 function tileName(id) { return id === 'hermes' ? 'Another Hermes agent' : G[id].name; }
 
+/* ---------------- On this Mac (WizardOS Desktop) ---------------- */
+// The Mac app finds Hermes (~/.hermes) and Claude Code (~/.claude) and packs what the owner ticks (chats, memories,
+// instructions, skills; never sign-ins or keys) into Files › Inbox; each zip then opens at its preview. The ChatGPT and
+// Claude apps keep chats in the account: their row opens the export page and this app's steps. No Mac bridge (a Linux
+// box, an older Mac app): the section is not shown.
+const MAC_SUB = { hermes: 'Hermes', 'claude-code': 'Claude Code' };
+async function loadMac(fresh) {
+  try {
+    S.mac = await api('api/mac' + (fresh ? '?fresh=1' : ''));
+    if (!S.macPreticked && S.mac.available) { S.macPreticked = true; for (const f of S.mac.found || []) if (macWorth(f)) S.macTicked.add(f.id); }
+  } catch (e) { S.mac = { available: false }; }
+  if (S.view === 'home') render();
+}
+// Worth bringing: the Mac says so (3+ chats, a memory, SOUL.md, CLAUDE.md or a skill the owner made).
+const macWorth = f => !f.app && (typeof f.worth === 'boolean' ? f.worth : (f.chats || 0) >= 3 || (f.memories || 0) > 0 || (f.skills || 0) > 0);
+const macDate = sec => { const d = new Date(sec * 1000); return d.toLocaleDateString(undefined, d.getFullYear() === new Date().getFullYear() ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' }); };
+function macLine(f) {
+  if (f.builtIn && !f.chats && !f.skills && !f.memories) return 'Only Hermes’ built-in skills, nothing of yours';
+  const parts = [];
+  if (f.chats) parts.push(plural(f.chats, 'chat'));
+  if (f.id === 'claude-code' && f.projects) parts.push(plural(f.projects, 'project'));
+  if (f.skills) parts.push(plural(f.skills, 'skill'));
+  if (f.memories) parts.push(f.id === 'claude-code' ? 'its instructions and notes' : 'its memories');
+  return parts.join(' · ') || 'Nothing of yours to bring';
+}
+const macWhere = f => [f.folder, f.lastUsed ? `last used ${macDate(f.lastUsed)}` : ''].filter(Boolean).join(' · ');
+function macItems(f) {
+  const items = f.items || [], out = [];
+  const groups = [['memory', f.id === 'claude-code' ? 'Instructions and notes' : 'Memories'], ['skill', 'Skills you made'], ['chat', 'Chats']];
+  for (const [kind, head] of groups) {
+    const these = items.filter(i => i.kind === kind);
+    if (!these.length) continue;
+    out.push(h('li', { class: 'imp-mac-h', text: head }), ...these.map(i => h('li', { title: i.name, text: i.date ? `${i.name} · ${macDate(i.date)}` : i.name })));
+    if (kind === 'chat' && f.more) out.push(h('li', { text: `and ${plural(f.more, 'more chat')}` }));
+  }
+  return out.length ? h('ul', { class: 'imp-mac-items', id: `mac-items-${f.id}` }, out) : null;
+}
+function macSection() {
+  const m = S.mac;
+  if (!m || !m.available || !(m.found || []).length) return null;
+  const apps = m.found.filter(f => f.app), packable = m.found.filter(f => !f.app);
+  const rows = [...apps.map(f => h('button', { class: 'imp-src', type: 'button', 'data-mac-app': f.id, onclick: () => {
+    window.open(f.url, '_blank', 'noopener,noreferrer'); openGuide(f.id);
+  } }, mark(G[f.id]), h('span', { class: 'imp-src-t' }, h('b', { text: f.label }), h('small', { text: `Your chats are in your ${f.label} account. Ask for the export; it arrives by email.` })),
+    h('span', { class: 'imp-chev', 'aria-hidden': 'true' }, svg('M9 5l7 7-7 7')))),
+  ...packable.map(f => {
+    const on = S.macTicked.has(f.id), open = S.macOpen.has(f.id), list = open ? macItems(f) : null;
+    return h('div', { class: 'imp-mac-row' + (on ? ' on' : ''), 'data-mac': f.id },
+      h('div', { class: 'imp-mac-head' },
+        h('button', { class: 'imp-src imp-mac-open', type: 'button', 'aria-expanded': String(open), 'aria-controls': `mac-items-${f.id}`,
+          onclick: () => { if (open) S.macOpen.delete(f.id); else S.macOpen.add(f.id); render(); } },
+          mark(G[f.id]), h('span', { class: 'imp-src-t' }, h('b', { text: f.label || MAC_SUB[f.id] }), h('small', { text: macLine(f) }),
+            macWhere(f) ? h('small', { class: 'imp-mac-where', text: macWhere(f) }) : null)),
+        h('button', { class: 'wz-check imp-mac-tick', type: 'button', 'data-mac-tick': f.id, 'aria-pressed': String(on), 'aria-label': `Bring ${f.label || MAC_SUB[f.id]}`,
+          onclick: () => { if (on) S.macTicked.delete(f.id); else S.macTicked.add(f.id); render(); } }, h('i', {}, svg('M5 12.5l4.5 4.5L19 7.5')))),
+      list);
+  })];
+  const ids = packable.filter(f => S.macTicked.has(f.id)).map(f => f.id);
+  return h('section', { class: 'imp-mac', 'aria-labelledby': 'mac-h' }, h('h2', { class: 'imp-mac-title', id: 'mac-h', text: 'On this Mac' }),
+    h('div', { class: 'imp-list' }, rows),
+    packable.length ? h('button', { class: 'wz-button imp-primary', type: 'button', id: 'mac-bring', disabled: !ids.length || undefined,
+      onclick: () => macBring(ids), text: ids.length === 1 ? 'Bring it in' : 'Bring them in' }) : null,
+    packable.length ? h('p', { class: 'imp-fine', text: 'Chats, memories, instructions and skills. Sign-ins and keys stay on your Mac.' }) : null);
+}
+const pause = ms => new Promise(r => setTimeout(r, ms));
+async function macBring(ids) {
+  if (!ids.length) return;
+  const names = ids.map(i => (S.mac.found.find(f => f.id === i) || {}).label || MAC_SUB[i]).join(' and ');
+  S.macText = `Getting ${names} from your Mac…`; S.from = 'home'; go('macpack');
+  try {
+    let st = await api('api/mac/pack', { ids });
+    for (let i = 0; st.state === 'packing' && i < 1800; i++) {
+      await pause(1500);
+      try { st = await api('api/mac/status'); } catch (e) { if (i > 20 && !(st.done || []).length) throw e; }
+    }
+    if (st.state === 'failed') throw new Error(st.error || 'Copying from your Mac didn’t work. Try again.');
+    S.macPacked = true;
+    // The Mac wrote the zips into its Wizard folder: wait until this Wizard sees them in Files › Inbox too.
+    const want = st.paths || [], found = () => want.map(p => (S.sources?.files || []).find(f => f.path === p || String(f.path).endsWith('/' + p))).filter(Boolean);
+    S.macText = 'Almost there…'; paintMac();
+    for (let i = 0; i < 30 && found().length < want.length; i++) { await refresh(); if (found().length < want.length) await pause(2000); }
+    const ready = found();
+    if (!ready.length) throw new Error('Wizard can’t see your Mac’s Wizard folder right now, so it can’t read what was copied. Quit WizardOS Desktop and open it again, then try again.');
+    for (const f of ready) S.seen.add(key(f));
+    S.macQueue = ready.filter(f => f.kind);
+    if (!S.macQueue.length) throw new Error('Your Mac copied it, but there was nothing to read. Try again.');
+    macNext();
+  } catch (e) { S.error = plainError(e.message); go('error'); }
+}
+function paintMac() { const n = $('mac-line'); if (n) n.textContent = S.macText; }
+function macNext() {
+  const f = S.macQueue.shift();
+  if (!f) { go('home'); refresh(); return; }
+  S.dest = ''; S.selfPath = null; S.scan = S.result = null;
+  startScan({ path: f.path }, f.kind);
+}
+function macPackView() {
+  return h('div', { class: 'imp-center-col' }, h('span', { class: 'imp-spin big', 'aria-hidden': 'true' }),
+    h('h1', { class: 'imp-h1', id: 'mac-line', text: S.macText || 'Getting it from your Mac…' }),
+    h('p', { class: 'imp-sub', text: 'Only chats, memories, instructions and skills. Sign-ins and keys stay on your Mac.' }));
+}
+
 /* ---------------- render ---------------- */
 function render() {
   const v = S.view;
   const body = v === 'home' ? homeView() : v === 'guide' ? guideView() : v === 'into' ? intoView()
-    : v === 'scanning' ? scanView()
+    : v === 'scanning' ? scanView() : v === 'macpack' ? macPackView()
     : v === 'preview' ? previewView() : v === 'importing' ? busyView('Bringing it in…', 'This takes a moment.')
     : v === 'done' ? doneView() : errorView();
   screen.dataset.view = v;
-  const step = { home: 1, guide: 2, into: 2, scanning: 2, preview: 3, importing: 3, done: 4 }[v] || 0;
+  const step = { home: 1, guide: 2, into: 2, scanning: 2, macpack: 2, preview: 3, importing: 3, done: 4 }[v] || 0;
   const canBack = ['guide', 'into', 'scanning', 'preview', 'error'].includes(v);
   const top = h('div', { class: 'imp-top' },
     canBack ? h('button', { class: 'imp-back', type: 'button', 'data-back': '1', 'aria-label': 'Back', onclick: () => back() }, svg('M15 5l-7 7 7 7')) : h('span', { class: 'imp-back-sp' }),
@@ -482,14 +590,16 @@ function readyRows(filterKind) {
 }
 function homeView() {
   const out = [h('h1', { class: 'imp-h1', text: 'Bring your AI' }),
-    h('p', { class: 'imp-sub', text: 'Where have you been using AI?' }), banner()];
+    h('p', { class: 'imp-sub', text: 'Where have you been using AI?' }), banner(), macSection()];
   if (S.waiting && G[S.waiting.source]) out.push(h('div', { class: 'imp-pending-row' },
     h('button', { class: 'imp-pending', type: 'button', onclick: () => openGuide(S.waiting.source) },
       h('span', { class: 'imp-spin', 'aria-hidden': 'true' }), h('span', { text: `Waiting for your ${G[S.waiting.source].name} file` }), h('b', { text: 'Open' })),
     h('button', { class: 'imp-pending-x', type: 'button', 'data-cancel-wait': '1', 'aria-label': 'Stop waiting', onclick: () => { S.waiting = null; saveWaiting(); say('Stopped waiting.', true); render(); } },
       svg('M6 6l12 12M18 6L6 18'), h('span', { text: 'Cancel' }))));
   const rows = readyRows();
-  const tiles = ['chatgpt', 'claude', 'claude-code', 'hermes'].filter(id => !(S.sources?.local || []).some(s => s.kind === id && !s.self))
+  // The ChatGPT or Claude app found on this Mac already has its row above (same guide): no second tile.
+  const onMac = new Set(S.mac && S.mac.available ? (S.mac.found || []).filter(f => f.app).map(f => f.id) : []);
+  const tiles = ['chatgpt', 'claude', 'claude-code', 'hermes'].filter(id => !onMac.has(id) && !(S.sources?.local || []).some(s => s.kind === id && !s.self))
     .map(id => h('button', { class: 'imp-src', type: 'button', 'data-source': id, onclick: () => openGuide(id) }, mark(G[id]),
       h('span', { class: 'imp-src-t' }, h('b', { text: tileName(id) })), h('span', { class: 'imp-chev', 'aria-hidden': 'true' }, svg('M9 5l7 7-7 7'))));
   out.push(h('div', { class: 'imp-list' }, ...rows, ...tiles));
@@ -731,7 +841,7 @@ function tellHost() {
 for (const ev of ['dragover', 'drop']) document.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop' && e.dataTransfer && e.dataTransfer.files.length) { if (S.view !== 'guide') { S.source = S.source || 'other'; go('guide'); } addFiles(e.dataTransfer.files); } });
 $('file').addEventListener('change', e => { addFiles(e.target.files); e.target.value = ''; });
 if (WA) {
-  WA.ready({ name: 'importer', version: '0.1.15' });
+  WA.ready({ name: 'importer', version: '0.1.16' });
   WA.back.register({ canGoBack: () => S.view !== 'home', back });
 } else if (!EMBEDDED) say('Wizard system functions are unavailable. Open the Importer through Wizard.', true);
 // Mac setup shows this screen before Wizard's own window exists (no shell, so no WizardApp): it works on its own there.
@@ -739,8 +849,9 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 S.waiting = loadWaiting();
 if (S.waiting && Date.now() - S.waiting.since > 8 * 24 * 3600 * 1000) { S.waiting = null; saveWaiting(); }
 render();
+loadMac();
 refresh().then(() => {
   // Came back while waiting for an export: straight to that guide, still watching.
   if (S.waiting && G[S.waiting.source] && S.view === 'home') { S.source = S.waiting.source; go('guide'); poll(); mailProbe().then(() => mailLook(true)); }
 });
-window.__importer = { S, render, go, startScan, refresh, plainError, localTitle, openGuide };
+window.__importer = { S, render, go, startScan, refresh, plainError, localTitle, openGuide, loadMac, macBring };

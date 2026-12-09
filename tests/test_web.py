@@ -265,7 +265,7 @@ console.log(JSON.stringify(posted));""")
         self.assertEqual(got, [[{'source': 'wizard-importer', 'view': 'done', 'imported': 1}, 'http://box']])
 
     def test_open_guide_is_exposed_next_to_start_scan(self):
-        self.assertIn('startScan, refresh, plainError, localTitle, openGuide };', JS)
+        self.assertIn('startScan, refresh, plainError, localTitle, openGuide, loadMac, macBring };', JS)
 
 
 
