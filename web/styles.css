@@ -164,7 +164,7 @@ html[data-color-scheme="dark"] .imp-mark.mono img { filter: invert(1); }
 .imp-mac-row.on { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 .imp-mac-head { display: flex; align-items: center; gap: 4px; padding-right: 10px; }
 .imp-mac-head .imp-src { border: 0; background: transparent; }
-.imp-mac-where { font-size: var(--wz-text-xs, 12px) !important; }
+.imp-mac-where { opacity: .85; }
 .imp-mac-tick[aria-pressed="true"] i { background: var(--accent); border-color: var(--accent); transform: scale(1.04); }
 .imp-mac-tick[aria-pressed="true"] svg { opacity: 1; }
 .imp-mac-items { list-style: none; margin: 0; padding: 0 16px 12px 68px; display: grid; gap: 3px; max-height: 220px; overflow: auto; color: var(--ink-2, var(--ink)); font-size: var(--wz-text-sm); }
