@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent if '__file__' in globals() else Path(os.environ.get('APP_ROOT', '.')).resolve()
 APP_ID = 'importer'
-VERSION = '0.1.14'
+VERSION = '0.1.15'
 STATIC_TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
                 '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml'}
 HERMES_URL = (os.environ.get('WIZARD_IMPORTER_HERMES_URL', '') or 'http://hermes-agent:9119').rstrip('/')
@@ -175,9 +175,15 @@ def _csv(name):
 
 # Who may talk to this app. Trust never comes from the request itself: the Host must be one this app
 # was configured for (stops DNS rebinding), and a browser Origin on writes must be configured too.
-_LOOPBACK = {f"127.0.0.1:{os.environ.get('PORT', '8799')}", f"localhost:{os.environ.get('PORT', '8799')}"}
+# WIZARD_LOCAL_HOSTS names the box-side loopback address Runtipi published this app on (127.0.0.1:<APP_PORT>), which
+# differs from the in-container PORT whenever 8799 was taken (a new Mac: the Claude connection has it). The Mac window
+# reaches the app with exactly that Host before any Tailscale sign-in; without it the pane said "Unknown host.".
+_PORT = os.environ.get('PORT', '8799')
+_LOOPBACK = {f"127.0.0.1:{_PORT}", f"localhost:{_PORT}"} | {
+    h for h in _csv('WIZARD_LOCAL_HOSTS') if re.fullmatch(r'(127\.0\.0\.1|localhost):\d{1,5}', h)}
 TRUSTED_HOSTS = _csv('WIZARD_TRUSTED_HOSTS') | _LOOPBACK
 TRUSTED_ORIGINS = _csv('WIZARD_TRUSTED_ORIGINS') | {'http://' + h for h in _LOOPBACK}
+TRUSTED_HOSTS |= {f'importer:{_PORT}'}   # the agent's in-network MCP route (http://importer:<PORT>/mcp)
 
 
 class Reader:
