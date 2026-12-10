@@ -991,7 +991,7 @@ function tellHost() {
 for (const ev of ['dragover', 'drop']) document.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop' && e.dataTransfer && e.dataTransfer.files.length) { if (S.view !== 'guide') { S.source = S.source || 'other'; go('guide'); } addFiles(e.dataTransfer.files); } });
 $('file').addEventListener('change', e => { addFiles(e.target.files); e.target.value = ''; });
 if (WA) {
-  WA.ready({ name: 'importer', version: '0.1.16' });
+  WA.ready({ name: 'importer', version: '0.1.17' });
   WA.back.register({ canGoBack: () => S.view !== 'home', back });
 } else if (!EMBEDDED) say('Wizard system functions are unavailable. Open the Importer through Wizard.', true);
 // Mac setup shows this screen before Wizard's own window exists (no shell, so no WizardApp): it works on its own there.
