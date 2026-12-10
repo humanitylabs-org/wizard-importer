@@ -117,7 +117,8 @@ class ServerTests(unittest.TestCase):
         import tempfile
         cls.switch_dir = tempfile.mkdtemp(prefix='importer-switches-')
         os.environ.update(WIZARD_IMPORTER_HERMES_URL=f'http://127.0.0.1:{cls.dash.server_port}',
-                          HERMES_DASHBOARD_BASIC_AUTH_PASSWORD='p' * 20, PORT='18999', WIZARD_SWITCHES_DIR=cls.switch_dir)
+                          HERMES_DASHBOARD_BASIC_AUTH_PASSWORD='p' * 20, PORT='18999', WIZARD_SWITCHES_DIR=cls.switch_dir,
+                          DATA_DIR=cls.switch_dir)
         spec = importlib.util.spec_from_file_location('importer_server', ROOT / 'app/server.py')
         cls.mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.mod)
@@ -132,6 +133,7 @@ class ServerTests(unittest.TestCase):
     def setUp(self):
         FakeDashboard.calls.clear(); FakeDashboard.engine = True; self.mod.Agent.opener = None
         (Path(self.switch_dir) / 'switches.json').unlink(missing_ok=True)
+        (Path(self.switch_dir) / 'export-pass.json').unlink(missing_ok=True)
 
     def req(self, method, path, body=None, data=None, headers=None):
         h = {'X-Wizard-Request': 'importer', **(headers or {})}
@@ -193,7 +195,7 @@ class ServerTests(unittest.TestCase):
 
     def test_bring_your_wizard_is_on_for_everyone(self):
         """Bring your Wizard (wizard-agent-service issue 544, approved): no switch; the history flag always goes through."""
-        self.assertEqual([x['id'] for x in self.mod.SWITCHES], ['short-preview'])
+        self.assertNotIn('hermes-history', [x['id'] for x in self.mod.SWITCHES])
         self.assertNotIn('history', self.req('GET', '/api/sources')[1])
         code, body = self.req('POST', '/api/scan', {'path': 'Inbox/h.zip'})
         self.assertEqual((code, body['echo']), (200, {'path': 'Inbox/h.zip'}))
@@ -207,10 +209,43 @@ class ServerTests(unittest.TestCase):
     def test_short_preview_switch_is_off_by_default_and_reaches_the_screen(self):
         """Issue 23: the one short preview is behind the short-preview app switch, linked to its issue."""
         self.assertEqual([(x['id'], x['default'], x['issues']) for x in self.mod.SWITCHES],
-                         [('short-preview', False, ['humanitylabs-org/wizard-importer#23'])])
+                         [('short-preview', False, ['humanitylabs-org/wizard-importer#23']),
+                          ('export-pass', False, ['humanitylabs-org/wizard-importer#28'])])
         self.assertIs(self.req('GET', '/api/sources')[1]['short_preview'], False)
         (Path(self.switch_dir) / 'switches.json').write_text(json.dumps({'short-preview': True}))
         self.assertIs(self.req('GET', '/api/sources')[1]['short_preview'], True)
+
+    def test_export_pass_is_off_by_default_and_changes_nothing(self):
+        """Issue 28 switch off: no inbox feed (the shell lists no Importer thread), no exports state, sources say off."""
+        self.assertIs(self.req('GET', '/api/sources')[1]['export_pass'], False)
+        self.assertEqual(self.req('GET', '/api/inbox')[0], 404)
+        self.assertEqual(self.req('GET', '/api/exports')[0], 404)
+        self.assertEqual(self.req('POST', '/api/exports', {'source': 'chatgpt', 'state': 'later'})[0], 404)
+        self.assertFalse((Path(os.environ['DATA_DIR']) / 'export-pass.json').exists())
+
+    def test_export_pass_keeps_one_inbox_thread_whose_rows_update(self):
+        """Issue 28: requested and put-off exports are one inbox feed item (one Inbox thread), never one per source;
+        a row turns brought in, and the thread goes once nothing is left to come. Nothing claims to see email."""
+        (Path(self.switch_dir) / 'switches.json').write_text(json.dumps({'export-pass': True}))
+        self.assertIs(self.req('GET', '/api/sources')[1]['export_pass'], True)
+        self.assertEqual(self.req('GET', '/api/inbox'), (200, {'inbox': 1, 'items': []}))
+        self.assertEqual(self.req('POST', '/api/exports', {'source': 'chatgpt', 'state': 'requested'})[0], 200)
+        code, body = self.req('POST', '/api/exports', {'source': 'claude', 'state': 'later'})
+        self.assertEqual([(r['id'], r['state']) for r in body['sources']], [('chatgpt', 'requested'), ('claude', 'later')])
+        items = self.req('GET', '/api/inbox')[1]['items']
+        self.assertEqual(len(items), 1)
+        self.assertEqual((items[0]['key'], items[0]['open']), ('exports', '?exports=1'))
+        self.assertIn('ChatGPT: requested · Claude: put off', items[0]['text'])
+        self.assertNotRegex(items[0]['text'].lower(), r'waiting|watch|arriv|we.ll (see|know|continue)')
+        self.req('POST', '/api/exports', {'source': 'chatgpt', 'state': 'in'})
+        items = self.req('GET', '/api/inbox')[1]['items']
+        self.assertEqual(len(items), 1)
+        self.assertIn('ChatGPT: brought in · Claude: put off', items[0]['text'])
+        self.req('POST', '/api/exports', {'source': 'claude', 'state': 'in'})
+        self.assertEqual(self.req('GET', '/api/inbox')[1]['items'], [])
+        for bad in ({'source': 'gemini', 'state': 'later'}, {'source': 'claude', 'state': 'arrived'}, {'source': ['x']}):
+            self.assertEqual(self.req('POST', '/api/exports', bad)[0], 400)
+        self.assertEqual(self.req('POST', '/api/exports', {'source': 'claude', 'state': 'later'}, headers={'X-Wizard-Request': ''})[0], 403)
 
     def test_a_stored_value_of_the_removed_switch_is_cleared(self):
         f = Path(self.switch_dir) / 'switches.json'

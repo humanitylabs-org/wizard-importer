@@ -22,3 +22,15 @@ preview. The Mac app does the counting and copying (try-wizard `next/mac/Shared/
 ## Bring your Wizard (another Hermes agent)
 
 Another Hermes agent (a `hermes backup` zip or another Hermes home on this box) comes in as read-only History: its chats, dated memories and facts, skills as documents to read (never active skills), and only the scheduled jobs you tick, paused. Sign-ins, settings, personality and other profiles stay behind. On for everyone since humanitylabs-org/wizard-agent-service#544 was approved; the app serves `wizard.app-switches/1` with no switches.
+
+## Ask for every export in one pass (try it: switch `importer:export-pass`, off by default)
+
+ChatGPT and Claude email the export to the owner, minutes to days later. With the switch on, Home's AI sources
+(Hermes, Claude Code, ChatGPT, Claude) are one tick list with **Next**; what is on this Mac or this box starts ticked.
+Next walks ChatGPT, then Claude, on their guide (the link, what is left to do after it, **Requested, next** or
+**Later**; no waiting on email), then brings in Hermes and Claude Code through the usual preview. What was asked for or
+put off is kept on the box (`/data/export-pass.json`) and served as one item of the WizardOS inbox feed
+(`GET /api/inbox`), so the Inbox has one Importer thread. It opens the Exports screen (`?exports=1`): each export with
+its state and **Upload** (the usual upload, preview and import; the row then says brought in). Switch off: today's
+screens, and `/api/inbox` and `/api/exports` answer 404 (issue 28).
+

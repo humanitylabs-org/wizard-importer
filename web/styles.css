@@ -171,4 +171,4 @@ html[data-color-scheme="dark"] .imp-mark.mono img { filter: invert(1); }
 .imp-mac-items li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .imp-mac-items .imp-mac-h { margin-top: 6px; color: var(--ink-3); font-weight: 650; }
 /* Ask for every export in one pass (issue 28): Exports screen rows */
-.imp-exports li > .imp-steps { display: block; margin: -4px 0 6px 56px; min-height: 36px; padding: 4px 12px; font-size: var(--wz-text-sm); }
+.imp-exports li > .imp-steps { display: block; margin: -4px 0 6px 44px; min-height: 36px; padding: 4px 12px; font-size: var(--wz-text-sm); }

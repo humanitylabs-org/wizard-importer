@@ -133,7 +133,7 @@ function finish() {
   if (S.macQueue.length) { macNext(); return; }
   if (S.macPacked) { S.macPacked = false; api('api/mac/clean', {}).catch(() => { /* they stay in Inbox */ }); }
   if (S.walk) { S.scan = S.result = null; walkNext(); return; }
-  if (S.exportFor) { S.exportFor = ''; S.scan = S.result = null; S.dest = ''; go('exports'); loadPass(); return; }
+  if (S.exportFor) { S.exportFor = ''; S.scan = S.result = null; S.dest = ''; S.uploads = []; go('exports'); loadPass(); return; }
   leave();
 }
 function leave() {
@@ -1009,4 +1009,4 @@ refresh().then(() => {
   // Came back while waiting for an export: straight to that guide, still watching.
   if (S.waiting && G[S.waiting.source] && S.view === 'home') { S.source = S.waiting.source; go('guide'); poll(); mailProbe().then(() => mailLook(true)); }
 });
-window.__importer = { S, render, go, startScan, refresh, plainError, localTitle, openGuide, loadMac, macBring, walkSteps, passStart };
+window.__importer = { S, render, go, startScan, refresh, plainError, localTitle, openGuide, loadMac, macBring };
