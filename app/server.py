@@ -211,6 +211,69 @@ class Mac:
         return {'removed': reply.get('removed', 0) if isinstance(reply.get('removed'), int) else 0}
 
 
+# ---- Export pass (switch export-pass, issue 28) ----------------------------------------------------------------------
+# ChatGPT and Claude email their export to the owner (minutes to days), so the owner asks for both in one pass and
+# brings the zips in later. What was asked for or put off is kept on the box (DATA_DIR/export-pass.json) and served as
+# one item in the WizardOS inbox feed (GET /<app>/api/inbox, wizard-ux core/notif-bell.js), so Chats lists exactly one
+# Importer thread; it opens this app's Exports screen (?exports=1). The Importer never sees email, Downloads or when an
+# export arrives, and nothing here says it does. Switch off: /api/exports and /api/inbox answer 404.
+PASS_SOURCES = {'chatgpt': 'ChatGPT', 'claude': 'Claude'}
+PASS_STATES = {'requested': 'requested', 'later': 'put off', 'in': 'brought in'}
+_pass_lock = threading.Lock()
+
+
+def _pass_file():
+    return Path(os.environ.get('DATA_DIR') or '/data') / 'export-pass.json'
+
+
+def _pass_saved():
+    try:
+        saved = json.loads(_pass_file().read_text())
+    except (OSError, ValueError):
+        return {}
+    rows = saved.get('sources') if isinstance(saved, dict) else None
+    if not isinstance(rows, dict):
+        return {}
+    return {k: {'state': v['state'], 'at': int(v.get('at') or 0)} for k, v in rows.items()
+            if k in PASS_SOURCES and isinstance(v, dict) and v.get('state') in PASS_STATES
+            and isinstance(v.get('at', 0), (int, float))}
+
+
+def pass_view():
+    saved = _pass_saved()
+    return {'sources': [{'id': k, 'name': n, **saved[k], 'label': PASS_STATES[saved[k]['state']]}
+                        for k, n in PASS_SOURCES.items() if k in saved]}
+
+
+def pass_set(body):
+    """{source, state}: requested | later | in (brought in, set by the screen once its import finished)."""
+    import time
+    source, state = body.get('source'), body.get('state')
+    if source not in PASS_SOURCES or state not in PASS_STATES:
+        raise Problem(400, 'Unknown export or state.')
+    with _pass_lock:
+        saved = _pass_saved()
+        saved[source] = {'state': state, 'at': int(time.time())}
+        f = _pass_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f.name + '.tmp')
+        tmp.write_text(json.dumps({'sources': saved}))
+        os.replace(tmp, f)
+    return pass_view()
+
+
+def inbox_feed():
+    """One item while any export is still to come (requested or put off); it lists every row with its state."""
+    rows = pass_view()['sources']
+    if not any(r['state'] != 'in' for r in rows):
+        return {'inbox': 1, 'items': []}
+    lines = [f"{r['name']}: {r['label']}" for r in rows]
+    return {'inbox': 1, 'items': [{
+        'key': 'exports', 'title': 'Exports to bring in',
+        'text': ' · '.join(lines) + '\nWhen an export’s email comes, download the zip, then tap Upload here.',
+        'time': max(r['at'] for r in rows), 'priority': 3, 'open': '?exports=1'}]}
+
+
 def status():
     try:
         sources = Agent.call('GET', '/sources', timeout=60)
@@ -352,12 +415,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, status())
             if path == '/api/sources':
                 # short-preview (issue 23): the screen shows the one short preview only when on (always when embedded)
-                return self.send(200, {**Agent.call('GET', '/sources', timeout=60), 'short_preview': switch_on('short-preview')})
+                return self.send(200, {**Agent.call('GET', '/sources', timeout=60), 'short_preview': switch_on('short-preview'),
+                                       'export_pass': switch_on('export-pass')})
             if path == '/api/mac':
                 fresh = (parse_qs(urlsplit(self.path).query).get('fresh') or [''])[0] == '1'
                 return self.send(200, Mac.view(fresh))
             if path == '/api/mac/status':
                 return self.send(200, Mac.status())
+            if path in ('/api/exports', '/api/inbox') and switch_on('export-pass'):
+                return self.send(200, pass_view() if path == '/api/exports' else inbox_feed())
             if path == '/api/progress':
                 scan_id = (parse_qs(urlsplit(self.path).query).get('scan_id') or [''])[0]
                 if not SCAN_ID.fullmatch(scan_id):
@@ -433,6 +499,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, Mac.pack(body.get('ids')))
             if path == '/api/mac/clean':
                 return self.send(200, Mac.clean())
+            if path == '/api/exports' and switch_on('export-pass'):
+                return self.send(200, pass_set(body))
             if path == '/api/undo':
                 return self.send(200, Agent.call('POST', '/undo', pick(body, ('import_id', 'dest'))))
             raise Problem(404, 'Not found.')
@@ -465,6 +533,11 @@ SWITCHES = [
      'description': "Here's what we found is one short list: what it knows about you is chosen in a sheet with Choose, "
                     'like skills, and Bring it in stays on screen without scrolling. Inside onboarding it is always on.',
      'default': False, 'issues': ['humanitylabs-org/wizard-importer#23']},
+    {'id': 'export-pass', 'name': 'Ask for every export in one pass',
+     'description': 'Home is one tick list with Next: ask for your ChatGPT and Claude exports one after the other '
+                    '(Requested, next or Later, no waiting on email), bring in Hermes and Claude Code straight away, '
+                    'and upload the zips later from one Exports thread in your Inbox.',
+     'default': False, 'issues': ['humanitylabs-org/wizard-importer#28']},
 ]
 # Switches that were approved and removed (now always on): their stored value is cleared at startup.
 RETIRED_SWITCHES = ('hermes-history',)  # Bring your Wizard, humanitylabs-org/wizard-agent-service#544
