@@ -268,6 +268,53 @@ console.log(JSON.stringify(posted));""")
         self.assertIn('startScan, refresh, plainError, localTitle, openGuide, loadMac, macBring };', JS)
 
 
+class ExportPassTests(unittest.TestCase):
+    """Issue 28 (switch export-pass): ask for ChatGPT and Claude in one pass, bring the rest in, upload the zips later."""
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_walk_asks_chatgpt_then_claude_then_brings_in_what_is_here(self):
+        code = "const PASS_ACCOUNTS = ['chatgpt', 'claude'];\n" + piece('function walkSteps', 'function passHomeView')
+        got = node(code + """
+const cands = [{ id: 'mac:hermes', t: 'mac', src: 'hermes' }, { id: 'mac:claude-code', t: 'mac', src: 'claude-code' },
+  { id: 'local:/h', t: 'local', src: 'hermes', path: '/h' }, { id: 'acct:claude', t: 'acct', src: 'claude' },
+  { id: 'acct:chatgpt', t: 'acct', src: 'chatgpt' }, { id: 'guide:claude-code', t: 'guide', src: 'claude-code' }];
+const all = new Set(cands.map(c => c.id));
+console.log(JSON.stringify([walkSteps(cands, all), walkSteps(cands, new Set(['mac:hermes', 'mac:claude-code'])),
+  walkSteps(cands, new Set(['acct:claude'])), walkSteps(cands, new Set())]));""")
+        self.assertEqual(got[0], [{'t': 'acct', 'id': 'chatgpt'}, {'t': 'acct', 'id': 'claude'}, {'t': 'mac', 'ids': ['hermes', 'claude-code']},
+                                  {'t': 'local', 'path': '/h', 'kind': 'hermes'}, {'t': 'guide', 'id': 'claude-code'}])
+        # Unticking ChatGPT and Claude: only the imports, no account step (so nothing is asked for, no thread).
+        self.assertEqual(got[1], [{'t': 'mac', 'ids': ['hermes', 'claude-code']}])
+        self.assertEqual(got[2], [{'t': 'acct', 'id': 'claude'}])
+        self.assertEqual(got[3], [])
+
+    def test_no_screen_in_the_pass_waits_on_email(self):
+        guide = piece('function passGuideView', 'async function passMark')
+        for waiting in ('imp-waitline', 'imp-spin', 'mailCard', 'mailLook', 'g.next', 'poll(', 'saveWaiting', 'Waiting'):
+            self.assertNotIn(waiting, guide)
+        self.assertIn("walk ? 'Requested, next' : 'Requested'", guide)
+        self.assertIn("text: 'Later'", guide)
+        exports = piece('function exportsView', '\n}\n')
+        self.assertNotRegex(exports, r'[Ww]aiting for|[Ww]atching|arrived|we.ll continue')
+        # The pass never watches Files for the export, and keeps no "Waiting for your file" on Home.
+        self.assertIn("if (S.view !== 'guide' || S.passGuide) return;", piece('async function poll', '\n}'))
+        boot = JS[JS.index('/* ---------------- boot'):]
+        self.assertIn('if (S.waiting) { S.waiting = null; saveWaiting(); }', boot)
+        walk = piece('function walkNext', 'function passGuideView')
+        self.assertNotIn('openGuide', walk)  # openGuide starts the old wait and the Mail watch
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_an_export_brought_in_marks_only_a_row_the_pass_has(self):
+        code = "const PASS_ACCOUNTS = ['chatgpt', 'claude'];\n" + piece('function markBroughtIn', '/* The Inbox thread opens here')
+        got = node(code + """
+const sent = []; const api = (p, b) => { sent.push(b); return Promise.resolve({ sources: [] }); }; const passOn = () => true;
+let S = { scan: { kind: 'chatgpt' }, result: { done: { chats: {} } }, exportFor: '', pass: { rows: [{ id: 'chatgpt' }] } }; markBroughtIn();
+S = { scan: { kind: 'claude' }, result: { done: { chats: {} } }, exportFor: '', pass: { rows: [{ id: 'chatgpt' }] } }; markBroughtIn();
+S = { scan: { kind: 'chatgpt' }, result: { done: {} }, exportFor: '', pass: { rows: [{ id: 'chatgpt' }] } }; markBroughtIn();
+S = { scan: { kind: 'claude-code' }, result: { done: { chats: {} } }, exportFor: '', pass: { rows: [{ id: 'chatgpt' }] } }; markBroughtIn();
+console.log(JSON.stringify(sent));""")
+        self.assertEqual(got, [{'source': 'chatgpt', 'state': 'in'}])
+
 
 if __name__ == '__main__':
     unittest.main()

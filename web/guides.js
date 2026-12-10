@@ -27,6 +27,7 @@ window.ImporterGuides = {
     ],
     phone: 'Phone app: Settings › Data controls › Export data.',
     link: { label: 'Open ChatGPT', url: 'https://chatgpt.com/#settings/DataControls' },
+    left: ['Tap Export data, then Confirm.'],  // what is left after the link (the one-pass walk, issue 28)
     next: 'Waiting for ChatGPT’s email…',
     expect: [
       'The email usually comes in minutes (up to 7 days). Its link works for 24 hours; check spam.',
@@ -51,6 +52,7 @@ window.ImporterGuides = {
     ],
     phone: '',
     link: { label: 'Open Claude', url: 'https://claude.ai/settings/data-privacy-controls' },
+    left: ['Click Export data. On a phone, use the browser: the Claude app can’t export.'],
     next: 'Waiting for Claude’s email…',
     expect: [
       'The email link works for 24 hours. If it expires, just ask again.',
