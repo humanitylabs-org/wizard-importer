@@ -28,7 +28,6 @@ window.ImporterGuides = {
     phone: 'Phone app: Settings › Data controls › Export data.',
     link: { label: 'Open ChatGPT', url: 'https://chatgpt.com/#settings/DataControls' },
     left: ['Tap Export data, then Confirm.'],  // what is left after the link (the one-pass walk, issue 28)
-    next: 'Waiting for ChatGPT’s email…',
     expect: [
       'The email usually comes in minutes (up to 7 days). Its link works for 24 hours; check spam.',
       'Download signed in to the same ChatGPT account.',
@@ -39,7 +38,6 @@ window.ImporterGuides = {
     ],
     portal: { label: 'OpenAI Privacy Portal', url: 'https://privacy.openai.com' },
     file: 'a .zip file',
-    mail: /openai|chatgpt/i,
     help: 'https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data', helpName: 'OpenAI’s help page for these steps',
   },
   claude: {
@@ -53,7 +51,6 @@ window.ImporterGuides = {
     phone: '',
     link: { label: 'Open Claude', url: 'https://claude.ai/settings/data-privacy-controls' },
     left: ['Click Export data. On a phone, use the browser: the Claude app can’t export.'],
-    next: 'Waiting for Claude’s email…',
     expect: [
       'The email link works for 24 hours. If it expires, just ask again.',
       'Got a small .json with several links instead of a zip? Drop it here and the Importer opens each link.',
@@ -62,7 +59,6 @@ window.ImporterGuides = {
       'On a Team or Enterprise plan, an owner first turns on “Allow members to export their own data”.',
     ],
     file: 'a .zip file (or a small .json with links)',
-    mail: /anthropic|claude/i,
     help: 'https://support.claude.com/en/articles/9450526-export-your-claude-data', helpName: 'Anthropic’s help page for these steps',
   },
   'claude-code': {

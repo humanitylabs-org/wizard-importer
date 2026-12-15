@@ -1,7 +1,7 @@
 """Screen logic from the owner's real runs, checked by running the real functions out of web/app.js in node.
 
 1. A failed part never shows a raw "[Errno 13] Permission denied: <path>"; the done screen never says All set then.
-2. Leaving the guide cancels the export wait; a kept wait has a Cancel on Home.
+2. Nothing waits on an export email (issue 31): no saved wait, no Mail watch, no spinner for ChatGPT or Claude.
 3. A source already brought in says so and sits under the ones still to do.
 4. Miguel's Claude Code import: "0 things about you (3 more are in About me: memory is full)". Facts the small
    always-on memory has no room for go to the fact store and count as saved; "memory is full" never shows.
@@ -77,7 +77,7 @@ console.log(JSON.stringify([!!broughtIn('Inbox/a.zip'), !!broughtIn('Inbox/b.zip
         self.assertTrue(got[6].startswith('3 of 8,802 chats came in'), got[6])
         self.assertTrue(got[7].startswith('Nothing came in'), got[7])
         self.assertEqual(got[8:], [True, False])
-        home = piece('function homeView', 'function pastLine')
+        home = piece('function homeView', 'function passStart') + piece('function pastButton', 'function pastLine')
         self.assertIn('didn’t finish', home)
         self.assertIn('filter(didntFinish)', home)
         sheet = piece('function pastSheet', 'function dropZone')
@@ -85,12 +85,19 @@ console.log(JSON.stringify([!!broughtIn('Inbox/a.zip'), !!broughtIn('Inbox/b.zip
         self.assertIn('plainError(i.error)', sheet)
         self.assertIn("'Remove' : 'Undo'", sheet)
 
-    def test_back_from_the_guide_cancels_the_wait_and_home_can_cancel_it(self):
+    def test_nothing_waits_on_an_export_email(self):
+        # Issue 31: the one-pass flow is the only flow; the old wait (saved in the browser for 8 days), the Mail watch
+        # and its spinner are gone, and the export-pass switch is no longer read.
+        for gone in ('S.waiting', 'saveWaiting', 'loadWaiting', 'mailLook', 'mailProbe', 'mailCard', 'imp-waitline',
+                     'imp-pending', 'data-cancel-wait', 'Waiting for', 'export_pass', 'passOn', 'macSection'):
+            self.assertNotIn(gone, JS)
         back = piece('function back()', 'function finish()')
-        self.assertIn("if (S.view === 'guide') { S.waiting = null; saveWaiting();", back)
-        home = piece('function homeView', 'function pastSheet')
-        self.assertIn('data-cancel-wait', home)
-        self.assertIn('S.waiting = null; saveWaiting()', home)
+        self.assertIn("if (S.view === 'guide') clearTimeout(pollT);", back)
+        boot = JS[JS.index('/* ---------------- boot'):]
+        self.assertIn("localStorage.removeItem('importer.waiting.v1')", boot)
+        guides = (ROOT / 'web/guides.js').read_text('utf-8')
+        self.assertNotIn('Waiting for', guides)
+        self.assertNotIn('mail:', guides)
 
     def test_sources_already_brought_in_say_so_and_go_last(self):
         code = piece('/* An import that already came', 'function readyRows')
@@ -104,7 +111,7 @@ console.log(JSON.stringify([!!broughtIn('/home/u/.claude'), !!broughtIn('Inbox/c
         self.assertEqual(got[3], 'Brought in today · tap to bring in again')
         self.assertTrue(got[4])
         self.assertIn('to Oscar in Wizard OS', got[5])
-        rows = piece('function readyRows', 'function homeView')
+        rows = piece('function readyRows', 'function pastButton')
         self.assertIn("(a.hit ? 1 : 0) - (b.hit ? 1 : 0)", rows)
 
     def test_about_line_counts_the_fact_store_and_never_says_memory_is_full(self):
@@ -178,7 +185,7 @@ console.log(JSON.stringify([
         code = piece('const estText', 'const doneSub')
         got = node(code + "console.log(JSON.stringify([estText(undefined), estText(30), estText(76), estText(200)]));")
         self.assertEqual(got, ['', ' · under a minute', ' · about 1 min', ' · about 3 min'])
-        rows = piece('function readyRows', 'function homeView')
+        rows = piece('function readyRows', 'function pastButton')
         self.assertEqual(rows.count('estText('), 3)
 
     def test_bring_your_wizard_for_another_hermes_agent_never_this_one(self):
@@ -264,16 +271,23 @@ tellHost(); }
 console.log(JSON.stringify(posted));""")
         self.assertEqual(got, [[{'source': 'wizard-importer', 'view': 'done', 'imported': 1}, 'http://box']])
 
+    def test_home_is_always_the_tick_list_with_next(self):
+        # Issue 31: no switch decides Home (onboarding runs before anyone can turn one on).
+        home = piece('function homeView', 'function passStart')
+        self.assertIn("id: 'pass-next'", home)
+        self.assertIn('data-pass-tick', home)
+        self.assertEqual(JS.count('function homeView'), 1)
+
     def test_open_guide_is_exposed_next_to_start_scan(self):
         self.assertIn('startScan, refresh, plainError, localTitle, openGuide, loadMac, macBring };', JS)
 
 
 class ExportPassTests(unittest.TestCase):
-    """Issue 28 (switch export-pass): ask for ChatGPT and Claude in one pass, bring the rest in, upload the zips later."""
+    """Issue 28 (standard since issue 31): ask for ChatGPT and Claude in one pass, bring the rest in, upload the zips later."""
 
     @unittest.skipUnless(shutil.which('node'), 'node not installed')
     def test_walk_asks_chatgpt_then_claude_then_brings_in_what_is_here(self):
-        code = "const PASS_ACCOUNTS = ['chatgpt', 'claude'];\n" + piece('function walkSteps', 'function passHomeView')
+        code = "const PASS_ACCOUNTS = ['chatgpt', 'claude'];\n" + piece('function walkSteps', 'function homeView')
         got = node(code + """
 const cands = [{ id: 'mac:hermes', t: 'mac', src: 'hermes' }, { id: 'mac:claude-code', t: 'mac', src: 'claude-code' },
   { id: 'local:/h', t: 'local', src: 'hermes', path: '/h' }, { id: 'acct:claude', t: 'acct', src: 'claude' },
@@ -296,10 +310,9 @@ console.log(JSON.stringify([walkSteps(cands, all), walkSteps(cands, new Set(['ma
         self.assertIn("text: 'Later'", guide)
         exports = piece('function exportsView', '\n}\n')
         self.assertNotRegex(exports, r'[Ww]aiting for|[Ww]atching|arrived|we.ll continue')
-        # The pass never watches Files for the export, and keeps no "Waiting for your file" on Home.
-        self.assertIn("if (S.view !== 'guide' || S.passGuide) return;", piece('async function poll', '\n}'))
-        boot = JS[JS.index('/* ---------------- boot'):]
-        self.assertIn('if (S.waiting) { S.waiting = null; saveWaiting(); }', boot)
+        # ChatGPT and Claude never watch Files for the export, and always get the Requested / Later guide.
+        self.assertIn("if (S.view !== 'guide' || PASS_ACCOUNTS.includes(S.source)) return;", piece('async function poll', '\n}'))
+        self.assertIn("if (PASS_ACCOUNTS.includes(S.source) && !S.links) return passGuideView();", piece('function guideView', 'function filesPath'))
         walk = piece('function walkNext', 'function passGuideView')
         self.assertNotIn('openGuide', walk)  # openGuide starts the old wait and the Mail watch
 
@@ -307,7 +320,7 @@ console.log(JSON.stringify([walkSteps(cands, all), walkSteps(cands, new Set(['ma
     def test_an_export_brought_in_marks_only_a_row_the_pass_has(self):
         code = "const PASS_ACCOUNTS = ['chatgpt', 'claude'];\n" + piece('function markBroughtIn', '/* The Inbox thread opens here')
         got = node(code + """
-const sent = []; const api = (p, b) => { sent.push(b); return Promise.resolve({ sources: [] }); }; const passOn = () => true;
+const sent = []; const api = (p, b) => { sent.push(b); return Promise.resolve({ sources: [] }); };
 let S = { scan: { kind: 'chatgpt' }, result: { done: { chats: {} } }, exportFor: '', pass: { rows: [{ id: 'chatgpt' }] } }; markBroughtIn();
 S = { scan: { kind: 'claude' }, result: { done: { chats: {} } }, exportFor: '', pass: { rows: [{ id: 'chatgpt' }] } }; markBroughtIn();
 S = { scan: { kind: 'chatgpt' }, result: { done: {} }, exportFor: '', pass: { rows: [{ id: 'chatgpt' }] } }; markBroughtIn();

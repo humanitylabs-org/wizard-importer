@@ -209,25 +209,25 @@ class ServerTests(unittest.TestCase):
     def test_short_preview_switch_is_off_by_default_and_reaches_the_screen(self):
         """Issue 23: the one short preview is behind the short-preview app switch, linked to its issue."""
         self.assertEqual([(x['id'], x['default'], x['issues']) for x in self.mod.SWITCHES],
-                         [('short-preview', False, ['humanitylabs-org/wizard-importer#23']),
-                          ('export-pass', False, ['humanitylabs-org/wizard-importer#28'])])
+                         [('short-preview', False, ['humanitylabs-org/wizard-importer#23'])])
         self.assertIs(self.req('GET', '/api/sources')[1]['short_preview'], False)
         (Path(self.switch_dir) / 'switches.json').write_text(json.dumps({'short-preview': True}))
         self.assertIs(self.req('GET', '/api/sources')[1]['short_preview'], True)
 
-    def test_export_pass_is_off_by_default_and_changes_nothing(self):
-        """Issue 28 switch off: no inbox feed (the shell lists no Importer thread), no exports state, sources say off."""
-        self.assertIs(self.req('GET', '/api/sources')[1]['export_pass'], False)
-        self.assertEqual(self.req('GET', '/api/inbox')[0], 404)
-        self.assertEqual(self.req('GET', '/api/exports')[0], 404)
-        self.assertEqual(self.req('POST', '/api/exports', {'source': 'chatgpt', 'state': 'later'})[0], 404)
-        self.assertFalse((Path(os.environ['DATA_DIR']) / 'export-pass.json').exists())
+    def test_export_pass_needs_no_switch(self):
+        """Issue 31: on a fresh install (no switches file) the exports state and the inbox feed answer; the switch is
+        gone from the list and from sources, and a stored value of it is cleared."""
+        self.assertNotIn('export-pass', [x['id'] for x in self.mod.SWITCHES])
+        self.assertIn('export-pass', self.mod.RETIRED_SWITCHES)
+        self.assertNotIn('export_pass', self.req('GET', '/api/sources')[1])
+        self.assertEqual(self.req('GET', '/api/inbox'), (200, {'inbox': 1, 'items': []}))
+        self.assertEqual(self.req('GET', '/api/exports')[0], 200)
+        (Path(self.switch_dir) / 'switches.json').write_text(json.dumps({'export-pass': False}))
+        self.assertEqual(self.req('POST', '/api/exports', {'source': 'chatgpt', 'state': 'later'})[0], 200)
 
     def test_export_pass_keeps_one_inbox_thread_whose_rows_update(self):
         """Issue 28: requested and put-off exports are one inbox feed item (one Inbox thread), never one per source;
         a row turns brought in, and the thread goes once nothing is left to come. Nothing claims to see email."""
-        (Path(self.switch_dir) / 'switches.json').write_text(json.dumps({'export-pass': True}))
-        self.assertIs(self.req('GET', '/api/sources')[1]['export_pass'], True)
         self.assertEqual(self.req('GET', '/api/inbox'), (200, {'inbox': 1, 'items': []}))
         self.assertEqual(self.req('POST', '/api/exports', {'source': 'chatgpt', 'state': 'requested'})[0], 200)
         code, body = self.req('POST', '/api/exports', {'source': 'claude', 'state': 'later'})
@@ -249,7 +249,7 @@ class ServerTests(unittest.TestCase):
 
     def test_a_stored_value_of_the_removed_switch_is_cleared(self):
         f = Path(self.switch_dir) / 'switches.json'
-        f.write_text(json.dumps({'hermes-history': False, 'other': True}))
+        f.write_text(json.dumps({'hermes-history': False, 'export-pass': False, 'other': True}))
         self.mod.forget_retired_switches()
         self.assertEqual(json.loads(f.read_text()), {'other': True})
         f.unlink()

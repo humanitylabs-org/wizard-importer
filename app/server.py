@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent if '__file__' in globals() else Path(os.environ.get('APP_ROOT', '.')).resolve()
 APP_ID = 'importer'
-VERSION = '0.1.17'
+VERSION = '0.1.18'
 STATIC_TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
                 '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml'}
 HERMES_URL = (os.environ.get('WIZARD_IMPORTER_HERMES_URL', '') or 'http://hermes-agent:9119').rstrip('/')
@@ -211,12 +211,12 @@ class Mac:
         return {'removed': reply.get('removed', 0) if isinstance(reply.get('removed'), int) else 0}
 
 
-# ---- Export pass (switch export-pass, issue 28) ----------------------------------------------------------------------
+# ---- Export pass (issue 28; standard since issue 31) -----------------------------------------------------------------
 # ChatGPT and Claude email their export to the owner (minutes to days), so the owner asks for both in one pass and
 # brings the zips in later. What was asked for or put off is kept on the box (DATA_DIR/export-pass.json) and served as
 # one item in the WizardOS inbox feed (GET /<app>/api/inbox, wizard-ux core/notif-bell.js), so Chats lists exactly one
 # Importer thread; it opens this app's Exports screen (?exports=1). The Importer never sees email, Downloads or when an
-# export arrives, and nothing here says it does. Switch off: /api/exports and /api/inbox answer 404.
+# export arrives, and nothing here says it does.
 PASS_SOURCES = {'chatgpt': 'ChatGPT', 'claude': 'Claude'}
 PASS_STATES = {'requested': 'requested', 'later': 'put off', 'in': 'brought in'}
 _pass_lock = threading.Lock()
@@ -415,14 +415,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, status())
             if path == '/api/sources':
                 # short-preview (issue 23): the screen shows the one short preview only when on (always when embedded)
-                return self.send(200, {**Agent.call('GET', '/sources', timeout=60), 'short_preview': switch_on('short-preview'),
-                                       'export_pass': switch_on('export-pass')})
+                return self.send(200, {**Agent.call('GET', '/sources', timeout=60), 'short_preview': switch_on('short-preview')})
             if path == '/api/mac':
                 fresh = (parse_qs(urlsplit(self.path).query).get('fresh') or [''])[0] == '1'
                 return self.send(200, Mac.view(fresh))
             if path == '/api/mac/status':
                 return self.send(200, Mac.status())
-            if path in ('/api/exports', '/api/inbox') and switch_on('export-pass'):
+            if path in ('/api/exports', '/api/inbox'):
                 return self.send(200, pass_view() if path == '/api/exports' else inbox_feed())
             if path == '/api/progress':
                 scan_id = (parse_qs(urlsplit(self.path).query).get('scan_id') or [''])[0]
@@ -499,7 +498,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, Mac.pack(body.get('ids')))
             if path == '/api/mac/clean':
                 return self.send(200, Mac.clean())
-            if path == '/api/exports' and switch_on('export-pass'):
+            if path == '/api/exports':
                 return self.send(200, pass_set(body))
             if path == '/api/undo':
                 return self.send(200, Agent.call('POST', '/undo', pick(body, ('import_id', 'dest'))))
@@ -533,14 +532,10 @@ SWITCHES = [
      'description': "Here's what we found is one short list: what it knows about you is chosen in a sheet with Choose, "
                     'like skills, and Bring it in stays on screen without scrolling. Inside onboarding it is always on.',
      'default': False, 'issues': ['humanitylabs-org/wizard-importer#23']},
-    {'id': 'export-pass', 'name': 'Ask for every export in one pass',
-     'description': 'Home is one tick list with Next: ask for your ChatGPT and Claude exports one after the other '
-                    '(Requested, next or Later, no waiting on email), bring in Hermes and Claude Code straight away, '
-                    'and upload the zips later from one Exports thread in your Inbox.',
-     'default': False, 'issues': ['humanitylabs-org/wizard-importer#28']},
 ]
 # Switches that were approved and removed (now always on): their stored value is cleared at startup.
-RETIRED_SWITCHES = ('hermes-history',)  # Bring your Wizard, humanitylabs-org/wizard-agent-service#544
+# hermes-history: Bring your Wizard, humanitylabs-org/wizard-agent-service#544. export-pass: one pass, issue 28 and 31.
+RETIRED_SWITCHES = ('hermes-history', 'export-pass')
 _SW_CONTRACT = 'wizard.app-switches/1'
 _SW_ROUTE = _sw_re.compile(r'(?:/[a-z0-9][a-z0-9-]{0,62})?/api/switches/?')
 _SW_LOCAL = {'localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'}

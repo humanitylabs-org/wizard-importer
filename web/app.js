@@ -1,34 +1,31 @@
 'use strict';
-/* Importer screen: pick a source → guide + wait → preview → "What I know about you" → import → done; undo per import.
+/* Importer screen: tick sources → Next walks them (guide, no wait) → preview → "What I know about you" → import → done; undo per import.
  * Every action goes to this app's own API (app/server.py), which relays to the agent's bring-data engine.
  * Owner and export text is always set with textContent. */
 const G = window.ImporterGuides;
 const $ = id => document.getElementById(id);
 const screen = $('screen');
 const WA = window.WizardApp && window.WizardApp.version === 1 ? window.WizardApp : null;
-const WAIT_KEY = 'importer.waiting.v1';
 // Inside an onboarding step (the Welcome's or Mac setup's "Bring what your old AI knows", issue 23): ?embedded=1.
 const EMBEDDED = new URLSearchParams(location.search).get('embedded') === '1';
 // One short preview (switch short-preview, issue 23): facts chosen in a sheet like skills, Bring it in always in sight.
 // Always on inside an onboarding step; standalone only when the owner's switch is on.
 const shortPreview = () => EMBEDDED || !!(S.status && S.status.short_preview);
-const POLL_MS = 5000, MAIL_MS = 60000;
+const POLL_MS = 5000;
 
 const S = {
-  view: 'home',            // home | guide | into | scanning | preview | importing | done | error
+  view: 'home',            // home | guide | into | scanning | macpack | preview | importing | done | error | exports
   dest: '',                // '' = the agent this app is connected to, else an agent id from sources.into
   scanArgs: null, lastBody: null,
   status: null, sources: null, imports: [],
   source: null,            // guide id
-  waiting: null,           // {source, since}
   scan: null, choice: null, result: null, error: '', links: null,
   uploads: [],             // [{name, pct, path, error}]
-  mail: { state: 'unknown', hits: [] },
   seen: new Set(),         // Files entries already there (only a new arrival continues by itself)
   scanId: null, prog: null, scanStart: 0, moved: 0,  // the running scan: engine progress, when it last moved
   // On this Mac (WizardOS Desktop): what the Mac has, what the owner ticked, the packed zips still to open, one by one.
   mac: null, macTicked: new Set(), macPreticked: false, macOpen: new Set(), macQueue: [], macPacked: false, macText: '',
-  // Ask for every export in one pass (switch export-pass, issue 28): what is ticked on Home, the walk Next starts, the
+  // Ask for every export in one pass (issue 28, standard since issue 31): what is ticked on Home, the walk Next starts, the
   // guide shown inside it (walk | exports), the Exports screen's rows and the export an upload there is for.
   pass: { ticked: new Set(), decided: new Set(), rows: null }, walk: null, passGuide: '', exportFor: '',
 };
@@ -123,7 +120,7 @@ function back() {
   if (S.view === 'scanning') { cancelScan(); return true; } // Back stops the reading
   if (S.view === 'importing') return true; // stays until the step answers
   if (S.view === 'preview') { const to = S.from === 'guide' ? 'guide' : S.from === 'into' ? 'into' : S.from === 'exports' ? 'exports' : 'home'; if (to === 'home') { S.dest = ''; S.selfPath = null; S.walk = null; } go(to); if (S.view === 'guide') poll(); else refresh(); return true; }
-  if (S.view === 'guide') { S.waiting = null; saveWaiting(); clearTimeout(pollT); clearTimeout(mailT); } // leaving the guide cancels the wait
+  if (S.view === 'guide') clearTimeout(pollT); // leaving the guide stops looking in Files
   if (S.view === 'guide' || S.view === 'error' || S.view === 'done' || S.view === 'into') { S.scan = null; S.links = null; S.dest = ''; S.selfPath = null; S.walk = null; S.passGuide = ''; S.exportFor = ''; go('home'); refresh(); return true; }
   return false;
 }
@@ -153,24 +150,20 @@ async function refresh() {
     const elsewhere = await Promise.all((sources.into || []).map(d => api('api/imports?dest=' + encodeURIComponent(d.id))
       .then(r => (r.imports || []).map(i => ({ ...i, dest: d.id, into: d.label }))).catch(() => [])));
     S.sources = sources; S.imports = [...(imports.imports || []), ...elsewhere.flat()];
-    S.status = { connected: true, read_only: !!sources.read_only, short_preview: sources.short_preview === true, export_pass: sources.export_pass === true };
-    if (S.status.export_pass) loadPass();
+    S.status = { connected: true, read_only: !!sources.read_only, short_preview: sources.short_preview === true };
+    loadPass();
   } catch (e) {
     S.status = { connected: false, message: e.message, reason: e.reason };
   }
   if (S.view === 'home' || S.view === 'guide') render();
 }
-const passOn = () => !!(S.status && S.status.export_pass);
-function saveWaiting() {
-  try { if (S.waiting) localStorage.setItem(WAIT_KEY, JSON.stringify(S.waiting)); else localStorage.removeItem(WAIT_KEY); } catch (e) { /* storage off */ }
-}
-function loadWaiting() { try { return JSON.parse(localStorage.getItem(WAIT_KEY) || 'null'); } catch (e) { return null; } }
 
-/* A new export landed in Files while we wait: carry on by itself. */
-let pollT = 0, mailT = 0;
+/* On a Hermes, Claude Code or Bring a file guide, a new file that lands in Files carries on by itself. ChatGPT and
+ * Claude never wait here: their export comes by email, later, and is uploaded from the Inbox thread. */
+let pollT = 0;
 async function poll() {
   clearTimeout(pollT);
-  if (S.view !== 'guide' || S.passGuide) return;
+  if (S.view !== 'guide' || PASS_ACCOUNTS.includes(S.source)) return;
   if (!document.hidden) {
     await refresh();
     const want = S.source;
@@ -186,50 +179,10 @@ async function poll() {
   pollT = setTimeout(poll, POLL_MS);
 }
 
-/* ---------------- Mail: spot the export email (only when the Mail app is connected) ---------------- */
-const MAIL = '/wizard-mail/';
-async function mailFetch(path) {
-  const r = await fetch(MAIL + path, { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Wizard-Request': 'mail' } });
-  if (!r.ok) throw new Error('mail ' + r.status);
-  return r.json();
-}
-async function mailProbe() {
-  if (S.mail.state !== 'unknown') return;
-  try { const a = await mailFetch('api/accounts'); S.mail.state = (Array.isArray(a) ? a : a.accounts || []).length ? 'ready' : 'none'; }
-  catch (e) { S.mail.state = 'none'; }
-  if (S.view === 'guide') render();
-}
-async function mailLook(auto) {
-  const g = G[S.source];
-  clearTimeout(mailT);
-  if (!g || !g.mail || S.mail.state !== 'ready' || S.mail.busy || S.view !== 'guide') return;
-  S.mail.busy = true; if (!auto) render();
-  try {
-    const list = await mailFetch('api/messages?folder=inbox&q=' + encodeURIComponent('data export'));
-    const rows = (list.messages || []).filter(m => g.mail.test(`${m.from || ''} ${m.from_name || ''} ${m.subject || ''}`)).slice(0, 3);
-    const hits = [];
-    for (const m of rows) {
-      let links = [];
-      try {
-        const full = await mailFetch(`api/message?account=${encodeURIComponent(m.account)}&id=${encodeURIComponent(m.id)}`);
-        const text = `${full.html || ''} ${full.message?.body_text || full.message?.text || full.message?.body || ''}`;
-        links = [...new Set((text.match(/https:\/\/[^\s"'<>)]+/g) || []).map(u => u.replace(/&amp;/g, '&')))]
-          .filter(u => /download|export/i.test(u) && /openai|chatgpt|anthropic|claude/i.test(u)).slice(0, 4);
-      } catch (e) { /* the subject alone still tells the owner it came */ }
-      hits.push({ subject: m.subject || 'Export email', links });
-    }
-    S.mail.hits = hits;
-  } catch (e) { S.mail.hits = []; }
-  S.mail.looked = true; S.mail.busy = false;
-  if (S.view === 'guide') render();
-  if (S.view === 'guide' && !S.mail.hits.some(x => x.links.length)) mailT = setTimeout(() => mailLook(true), MAIL_MS);
-}
-
 /* ---------------- actions ---------------- */
 function openGuide(id) {
-  S.source = id; S.links = null; S.uploads = []; S.mail.hits = []; S.mail.looked = false;
-  if (!['claude-code', 'hermes', 'other'].includes(id)) { S.waiting = { source: id, since: Date.now() }; saveWaiting(); }
-  go('guide'); poll(); mailProbe().then(() => mailLook(true));
+  S.source = id; S.links = null; S.uploads = [];
+  go('guide'); poll();
 }
 function startSelf(s) {
   // Move this agent into Wizard OS: the destination is another agent (one tap when there is only one).
@@ -240,7 +193,7 @@ function startSelf(s) {
   S.from = 'home'; go('into');
 }
 async function startScan(args, source) {
-  clearTimeout(pollT); clearTimeout(mailT);
+  clearTimeout(pollT);
   if (source) S.source = source;
   if (S.view !== 'scanning' && S.view !== 'preview') S.from = S.view;
   const id = 's' + Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
@@ -251,7 +204,7 @@ async function startScan(args, source) {
     const scan = await api('api/scan', { ...(S.dest ? { ...args, dest: S.dest } : args), ...history, scan_id: id });
     if (S.scanId !== id) return; // cancelled (or replaced by a newer scan) while it was reading
     S.scanId = null;
-    S.scan = scan; S.waiting = null; saveWaiting();
+    S.scan = scan;
     const here = scan.personality && scan.personality.here;
     const blocked = scan.blocked || {};
     S.choice = {
@@ -478,33 +431,6 @@ function macItems(f) {
   }
   return out.length ? h('ul', { class: 'imp-mac-items', id: `mac-items-${f.id}` }, out) : null;
 }
-function macSection() {
-  const m = S.mac;
-  if (!m || !m.available || !(m.found || []).length) return null;
-  const apps = m.found.filter(f => f.app), packable = m.found.filter(f => !f.app);
-  const rows = [...apps.map(f => h('button', { class: 'imp-src', type: 'button', 'data-mac-app': f.id, onclick: () => {
-    window.open(f.url, '_blank', 'noopener,noreferrer'); openGuide(f.id);
-  } }, mark(G[f.id]), h('span', { class: 'imp-src-t' }, h('b', { text: f.label }), h('small', { text: `Your chats are in your ${f.label} account. Ask for the export; it arrives by email.` })),
-    h('span', { class: 'imp-chev', 'aria-hidden': 'true' }, svg('M9 5l7 7-7 7')))),
-  ...packable.map(f => {
-    const on = S.macTicked.has(f.id), open = S.macOpen.has(f.id), list = open ? macItems(f) : null;
-    return h('div', { class: 'imp-mac-row' + (on ? ' on' : ''), 'data-mac': f.id },
-      h('div', { class: 'imp-mac-head' },
-        h('button', { class: 'imp-src imp-mac-open', type: 'button', 'aria-expanded': String(open), 'aria-controls': `mac-items-${f.id}`,
-          onclick: () => { if (open) S.macOpen.delete(f.id); else S.macOpen.add(f.id); render(); } },
-          mark(G[f.id]), h('span', { class: 'imp-src-t' }, h('b', { text: f.label || MAC_SUB[f.id] }), h('small', { text: macLine(f) }),
-            macWhere(f) ? h('small', { class: 'imp-mac-where', text: macWhere(f) }) : null)),
-        h('button', { class: 'wz-check imp-mac-tick', type: 'button', 'data-mac-tick': f.id, 'aria-pressed': String(on), 'aria-label': `Bring ${f.label || MAC_SUB[f.id]}`,
-          onclick: () => { if (on) S.macTicked.delete(f.id); else S.macTicked.add(f.id); render(); } }, h('i', {}, svg('M5 12.5l4.5 4.5L19 7.5')))),
-      list);
-  })];
-  const ids = packable.filter(f => S.macTicked.has(f.id)).map(f => f.id);
-  return h('section', { class: 'imp-mac', 'aria-labelledby': 'mac-h' }, h('h2', { class: 'imp-mac-title', id: 'mac-h', text: 'On this Mac' }),
-    h('div', { class: 'imp-list' }, rows),
-    packable.length ? h('button', { class: 'wz-button imp-primary', type: 'button', id: 'mac-bring', disabled: !ids.length || undefined,
-      onclick: () => macBring(ids), text: ids.length === 1 ? 'Bring it in' : 'Bring them in' }) : null,
-    packable.length ? h('p', { class: 'imp-fine', text: 'Chats, memories, instructions and skills. Sign-ins and keys stay on your Mac.' }) : null);
-}
 const pause = ms => new Promise(r => setTimeout(r, ms));
 async function macBring(ids) {
   if (!ids.length) return;
@@ -543,7 +469,7 @@ function macPackView() {
     h('p', { class: 'imp-sub', text: 'Only chats, memories, instructions and skills. Sign-ins and keys stay on your Mac.' }));
 }
 
-/* ---------------- Ask for every export in one pass (switch export-pass, issue 28) ---------------- */
+/* ---------------- Ask for every export in one pass (issue 28; the only Home since issue 31) ---------------- */
 // ChatGPT and Claude email their export to the owner, minutes to days later. Home is one tick list; Next walks the
 // ticked account sources (Requested, next or Later; nothing waits on email), then brings in what is on this Mac and on
 // this box through the usual preview, one after the other. What was asked for or put off is kept on the box and shows
@@ -577,7 +503,7 @@ function walkSteps(cands, ticked) {
   for (const c of on.filter(x => x.t === 'guide')) steps.push({ t: 'guide', id: c.src });
   return steps;
 }
-function passHomeView() {
+function homeView() {
   const cands = passCandidates();
   // Each row is decided once, when it first shows (the Mac answers after this box): the found ones start ticked.
   for (const c of cands) if (!S.pass.decided.has(c.id)) { S.pass.decided.add(c.id); if (c.on) S.pass.ticked.add(c.id); }
@@ -651,7 +577,7 @@ async function loadPass() {
 /* An export that came in marks its row brought in (only a row the pass already has). */
 function markBroughtIn() {
   const kind = PASS_ACCOUNTS.includes(S.scan && S.scan.kind) ? S.scan.kind : S.exportFor;
-  if (!passOn() || !PASS_ACCOUNTS.includes(kind) || !Object.keys((S.result && S.result.done) || {}).length) return;
+  if (!PASS_ACCOUNTS.includes(kind) || !Object.keys((S.result && S.result.done) || {}).length) return;
   if (!(S.pass.rows || []).some(r => r.id === kind)) return;
   api('api/exports', { source: kind, state: 'in' }).then(d => { S.pass.rows = d.sources || []; }, () => { /* the row stays as it was */ });
 }
@@ -731,27 +657,6 @@ function readyRows(filterKind) {
     ...files.map(({ x: f, hit }) => row(G[f.kind === 'claude-links' ? 'claude' : f.kind] || G.other, f.name, hit ? doneSub(hit) : `In your Files · ${bytes(f.size || 0)}${estText(f.estimate_seconds)}`, () => { S.selfPath = null; S.dest = ''; startScan({ path: f.path }, f.kind); }, { 'data-file': f.path, 'data-done': hit ? '1' : undefined })),
   ];
 }
-function homeView() {
-  if (passOn()) return passHomeView();
-  const out = [h('h1', { class: 'imp-h1', text: 'Bring your AI' }),
-    h('p', { class: 'imp-sub', text: 'Where have you been using AI?' }), banner(), macSection()];
-  if (S.waiting && G[S.waiting.source]) out.push(h('div', { class: 'imp-pending-row' },
-    h('button', { class: 'imp-pending', type: 'button', onclick: () => openGuide(S.waiting.source) },
-      h('span', { class: 'imp-spin', 'aria-hidden': 'true' }), h('span', { text: `Waiting for your ${G[S.waiting.source].name} file` }), h('b', { text: 'Open' })),
-    h('button', { class: 'imp-pending-x', type: 'button', 'data-cancel-wait': '1', 'aria-label': 'Stop waiting', onclick: () => { S.waiting = null; saveWaiting(); say('Stopped waiting.', true); render(); } },
-      svg('M6 6l12 12M18 6L6 18'), h('span', { text: 'Cancel' }))));
-  const rows = readyRows();
-  // The ChatGPT or Claude app found on this Mac already has its row above (same guide): no second tile.
-  const onMac = new Set(S.mac && S.mac.available ? (S.mac.found || []).filter(f => f.app).map(f => f.id) : []);
-  const tiles = ['chatgpt', 'claude', 'claude-code', 'hermes'].filter(id => !onMac.has(id) && !(S.sources?.local || []).some(s => s.kind === id && !s.self))
-    .map(id => h('button', { class: 'imp-src', type: 'button', 'data-source': id, onclick: () => openGuide(id) }, mark(G[id]),
-      h('span', { class: 'imp-src-t' }, h('b', { text: tileName(id) })), h('span', { class: 'imp-chev', 'aria-hidden': 'true' }, svg('M9 5l7 7-7 7'))));
-  out.push(h('div', { class: 'imp-list' }, ...rows, ...tiles));
-  out.push(h('button', { class: 'imp-link', type: 'button', 'data-source': 'other', onclick: () => openGuide('other'), text: 'Something else' }));
-  out.push(h('p', { class: 'imp-fine', text: 'Nothing is saved until you approve it.' }));
-  out.push(pastButton());
-  return out;
-}
 function pastButton() {
   const ok = S.imports.filter(cameIn).length, bad = S.imports.filter(didntFinish).length;
   return ok || bad ? h('button', { class: 'imp-link imp-past', type: 'button', onclick: pastSheet, 'data-failed': bad || undefined,
@@ -788,7 +693,8 @@ function renderUploads() {
 }
 function backRow() { return null; }
 function guideView() {
-  if (S.passGuide && !S.links && G[S.source]) return passGuideView();
+  // ChatGPT and Claude: always the ask-and-move-on guide (Requested or Later), never a wait (issue 31).
+  if (PASS_ACCOUNTS.includes(S.source) && !S.links) return passGuideView();
   const g = G[S.source] || G.other;
   const out = [h('div', { class: 'imp-hero' }, mark(g)), h('h1', { class: 'imp-h1', text: S.source === 'other' ? 'Bring a file' : `From ${g.name}` }), banner()];
   const rows = readyRows(S.source === 'other' ? '' : S.source);
@@ -802,9 +708,7 @@ function guideView() {
   if (g.command) out.push(h('div', { class: 'imp-command' }, h('code', { text: g.command }), h('button', { class: 'wz-button secondary imp-small', type: 'button', onclick: async () => {
     try { await navigator.clipboard.writeText(g.command); say('Copied.', true); } catch (e) { say('Select the line and copy it.', true); } }, text: 'Copy' })));
   if (g.link) out.push(ext(g.link.url, g.link.label, 'wz-button imp-primary imp-open'));
-  const mail = mailCard();
-  if (g.mail) out.push(mail || h('div', { class: 'imp-waitline' }, h('span', { class: 'imp-spin', 'aria-hidden': 'true' }), h('span', { text: g.next || 'Waiting for your file. We’ll continue when it arrives.' })));
-  else if (S.source === 'other') out.push(filesPath());
+  if (S.source === 'other') out.push(filesPath());
   out.push(...dropZone());
   // Inside the pass (issue 28), a guide for Hermes or Claude Code found nowhere: Next carries the walk on.
   if (S.walk && S.walk.steps[S.walk.i]?.t === 'guide') out.push(h('button', { class: 'wz-button imp-primary', type: 'button', 'data-walk-next': '1', onclick: walkNext, text: 'Next' }));
@@ -812,14 +716,6 @@ function guideView() {
   if (more.length || g.help) out.push(h('details', { class: 'imp-help' }, h('summary', { text: 'Need help?' }), h('ul', { class: 'imp-expect' }, more.map(x => h('li', { text: x }))),
     g.portal ? ext(g.portal.url, g.portal.label) : null, g.help ? h('p', { class: 'imp-muted' }, ext(g.help, g.helpName || `${g.name} help page`)) : null));
   return out;
-}
-function mailCard() {
-  const g = G[S.source];
-  if (!g || !g.mail || S.mail.state !== 'ready') return null;
-  const found = S.mail.hits.filter(x => x.links.length);
-  if (found.length) return h('div', { class: 'imp-arrived' }, h('span', { class: 'wz-pill ok', text: 'Your email arrived' }),
-    ...found[0].links.map((u, i) => ext(u, found[0].links.length > 1 ? `Download part ${i + 1}` : 'Download it', 'wz-button imp-primary')));
-  return h('div', { class: 'imp-waitline' }, h('span', { class: 'imp-spin', 'aria-hidden': 'true' }), h('span', { text: `Watching your Mail for ${g.name}’s email…` }));
 }
 function filesPath() {
   const input = h('input', { class: 'wz-input', placeholder: 'In Files, e.g. Inbox/my-export.zip', 'aria-label': 'File or folder in Files' });
@@ -988,25 +884,19 @@ function tellHost() {
   if (!EMBEDDED || window.parent === window) return;
   try { window.parent.postMessage({ source: 'wizard-importer', view: S.view, imported: S.imports.filter(cameIn).length }, location.origin); } catch (e) { /* no host */ }
 }
-for (const ev of ['dragover', 'drop']) document.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop' && e.dataTransfer && e.dataTransfer.files.length) { if (S.view !== 'guide') { S.source = S.source || 'other'; go('guide'); } addFiles(e.dataTransfer.files); } });
+for (const ev of ['dragover', 'drop']) document.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop' && e.dataTransfer && e.dataTransfer.files.length) { if (S.view !== 'exports' && (S.view !== 'guide' || PASS_ACCOUNTS.includes(S.source))) { S.source = S.source && !PASS_ACCOUNTS.includes(S.source) ? S.source : 'other'; S.passGuide = ''; go('guide'); } addFiles(e.dataTransfer.files); } });
 $('file').addEventListener('change', e => { addFiles(e.target.files); e.target.value = ''; });
 if (WA) {
-  WA.ready({ name: 'importer', version: '0.1.17' });
+  WA.ready({ name: 'importer', version: '0.1.18' });
   WA.back.register({ canGoBack: () => S.view !== 'home', back });
 } else if (!EMBEDDED) say('Wizard system functions are unavailable. Open the Importer through Wizard.', true);
 // Mac setup shows this screen before Wizard's own window exists (no shell, so no WizardApp): it works on its own there.
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.view === 'guide') poll(); });
-S.waiting = loadWaiting();
-if (S.waiting && Date.now() - S.waiting.since > 8 * 24 * 3600 * 1000) { S.waiting = null; saveWaiting(); }
+// Older versions kept an export wait in this browser; nothing waits now (issue 31).
+try { localStorage.removeItem('importer.waiting.v1'); } catch (e) { /* storage off */ }
 render();
 loadMac();
 refresh().then(() => {
-  if (passOn()) {
-    if (S.waiting) { S.waiting = null; saveWaiting(); }
-    if (new URLSearchParams(location.search).get('exports') === '1' && S.view === 'home') { go('exports'); loadPass(); }
-    return;
-  }
-  // Came back while waiting for an export: straight to that guide, still watching.
-  if (S.waiting && G[S.waiting.source] && S.view === 'home') { S.source = S.waiting.source; go('guide'); poll(); mailProbe().then(() => mailLook(true)); }
+  if (new URLSearchParams(location.search).get('exports') === '1' && S.view === 'home') { go('exports'); loadPass(); }
 });
 window.__importer = { S, render, go, startScan, refresh, plainError, localTitle, openGuide, loadMac, macBring };
