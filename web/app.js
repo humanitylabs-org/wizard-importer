@@ -884,10 +884,10 @@ function tellHost() {
   if (!EMBEDDED || window.parent === window) return;
   try { window.parent.postMessage({ source: 'wizard-importer', view: S.view, imported: S.imports.filter(cameIn).length }, location.origin); } catch (e) { /* no host */ }
 }
-for (const ev of ['dragover', 'drop']) document.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop' && e.dataTransfer && e.dataTransfer.files.length) { if (S.view !== 'guide' || PASS_ACCOUNTS.includes(S.source)) { S.source = S.source && !PASS_ACCOUNTS.includes(S.source) ? S.source : 'other'; S.passGuide = ''; go('guide'); } addFiles(e.dataTransfer.files); } });
+for (const ev of ['dragover', 'drop']) document.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop' && e.dataTransfer && e.dataTransfer.files.length) { if (S.view !== 'exports' && (S.view !== 'guide' || PASS_ACCOUNTS.includes(S.source))) { S.source = S.source && !PASS_ACCOUNTS.includes(S.source) ? S.source : 'other'; S.passGuide = ''; go('guide'); } addFiles(e.dataTransfer.files); } });
 $('file').addEventListener('change', e => { addFiles(e.target.files); e.target.value = ''; });
 if (WA) {
-  WA.ready({ name: 'importer', version: '0.1.17' });
+  WA.ready({ name: 'importer', version: '0.1.18' });
   WA.back.register({ canGoBack: () => S.view !== 'home', back });
 } else if (!EMBEDDED) say('Wizard system functions are unavailable. Open the Importer through Wizard.', true);
 // Mac setup shows this screen before Wizard's own window exists (no shell, so no WizardApp): it works on its own there.
