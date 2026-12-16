@@ -27,7 +27,9 @@ window.ImporterGuides = {
     ],
     phone: 'Phone app: Settings › Data controls › Export data.',
     link: { label: 'Open ChatGPT', url: 'https://chatgpt.com/#settings/DataControls' },
-    left: ['Tap Export data, then Confirm.'],  // what is left after the link (the one-pass walk, issue 28)
+    // What is left after the link (the one-pass walk, issue 28). The settings list is long, so the step shows the exact
+    // row to click (web/shots.js; Miguel, 16 Dec 2026).
+    left: [{ text: 'In Settings › Data controls, find this line. Click Export, then Confirm export.', shot: { id: 'chatgpt-export', alt: 'ChatGPT’s settings row: Export data, Request a copy of your chat history and account data, with the Export button on the right.' } }],
     expect: [
       'The email usually comes in minutes (up to 7 days). Its link works for 24 hours; check spam.',
       'Download signed in to the same ChatGPT account.',
