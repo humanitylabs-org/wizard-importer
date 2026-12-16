@@ -173,3 +173,7 @@ html[data-color-scheme="dark"] .imp-mark.mono img { filter: invert(1); }
 .imp-asked .imp-badge svg { stroke-width: 1.8; }
 /* Ask for every export in one pass (issue 28): Exports screen rows */
 .imp-exports li > .imp-steps { display: block; margin: -4px 0 6px 44px; min-height: 36px; padding: 4px 12px; font-size: var(--wz-text-sm); }
+/* The walk's done screen: what came in, one row per source, and what is still on its way. */
+.imp-finished { padding-top: 24px; }
+.imp-still { display: grid; gap: 6px; text-align: center; }
+.imp-still p { margin: 0; }
