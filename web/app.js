@@ -14,7 +14,7 @@ const shortPreview = () => EMBEDDED || !!(S.status && S.status.short_preview);
 const POLL_MS = 5000;
 
 const S = {
-  view: 'home',            // home | guide | into | scanning | macpack | preview | importing | done | error | exports | asked
+  view: 'home',            // home | guide | into | scanning | macpack | preview | importing | done | error | exports | asked | finished
   dest: '',                // '' = the agent this app is connected to, else an agent id from sources.into
   scanArgs: null, lastBody: null,
   status: null, sources: null, imports: [],
@@ -124,6 +124,7 @@ function back() {
   if (S.view === 'guide' && S.passGuide === 'exports' && !S.links) { S.passGuide = ''; go('exports'); loadPass(); return true; }
   if (S.view === 'exports') { S.walk = null; S.passGuide = ''; go('home'); refresh(); return true; }
   if (S.view === 'asked') { S.asked = null; go('home'); refresh(); return true; }
+  if (S.view === 'finished') { S.finished = null; go('home'); refresh(); return true; }
   if (S.view === 'scanning') { cancelScan(); return true; } // Back stops the reading
   if (S.view === 'importing') return true; // stays until the step answers
   if (S.view === 'preview') { const to = S.from === 'guide' ? 'guide' : S.from === 'into' ? 'into' : S.from === 'exports' ? 'exports' : 'home'; if (to === 'home') { S.dest = ''; S.selfPath = null; S.walk = null; } go(to); if (S.view === 'guide') poll(); else refresh(); return true; }
@@ -314,7 +315,7 @@ async function runImport() {
 async function sendImport(body) {
   S.lastBody = body;
   go('importing');
-  try { S.result = await api('api/import', body); markBroughtIn(); go('done'); }
+  try { S.result = await api('api/import', body); markBroughtIn(); walkGot(); go('done'); }
   catch (e) { S.error = plainError(e.message); go('error'); }
 }
 function retryFailed() {
@@ -491,7 +492,9 @@ const PASS_STATE_TEXT = { requested: 'Requested', later: 'Put off', in: 'Brought
 function passCandidates() {
   const out = [];
   for (const f of S.mac && S.mac.available ? (S.mac.found || []).filter(x => !x.app) : []) {
-    out.push({ id: 'mac:' + f.id, t: 'mac', src: f.id, g: G[f.id], title: f.label || MAC_SUB[f.id], sub: macLine(f), where: macWhere(f), on: macWorth(f), mac: f });
+    // Already brought in from this Mac: it says so and starts unticked (a new walk never offers it as if it never came).
+    const hit = macBroughtIn(f.id);
+    out.push({ id: 'mac:' + f.id, t: 'mac', src: f.id, g: G[f.id], title: f.label || MAC_SUB[f.id], sub: hit ? doneSub(hit) : macLine(f), where: macWhere(f), on: !hit && macWorth(f), mac: f });
   }
   for (const s of (S.sources?.local || []).filter(x => !x.self)) {
     const hit = broughtIn(s.path, false);
@@ -531,7 +534,8 @@ function doneLabel(w, queued) {
 function homeView() {
   const cands = passCandidates();
   // Each row is decided once, when it first shows (the Mac answers after this box): the found ones start ticked.
-  for (const c of cands) if (!S.pass.decided.has(c.id)) { S.pass.decided.add(c.id); if (c.on) S.pass.ticked.add(c.id); }
+  // A Mac row waits for this box's imports (they say whether it already came in) before it is decided.
+  for (const c of cands) if (!S.pass.decided.has(c.id) && (c.t !== 'mac' || S.sources)) { S.pass.decided.add(c.id); if (c.on) S.pass.ticked.add(c.id); }
   const toggle = id => { if (S.pass.ticked.has(id)) S.pass.ticked.delete(id); else S.pass.ticked.add(id); render(); };
   const rows = cands.map(c => {
     const on = S.pass.ticked.has(c.id), open = !!c.mac && S.macOpen.has(c.src);
@@ -558,7 +562,7 @@ function homeView() {
 function passStart() {
   const steps = walkSteps(passCandidates(), S.pass.ticked);
   if (!steps.length) return;
-  S.walk = { steps, i: -1, asked: 0, marks: [] };
+  S.walk = { steps, i: -1, asked: 0, marks: [], got: {}, ids: [...S.pass.ticked] };
   walkNext();
 }
 function walkNext() {
@@ -568,6 +572,12 @@ function walkNext() {
   S.passGuide = ''; S.links = null; S.uploads = []; S.dest = ''; S.selfPath = null; S.scan = S.result = null;
   if (!st) {
     S.walk = null;
+    // Every source of this walk is done: none stays ticked, so Home never reads as if nothing happened.
+    for (const id of w.ids || []) S.pass.ticked.delete(id);
+    // Something came in: one clear done screen (Miguel, 16 Dec 2026: after Hermes and Claude Code the Importer went
+    // back to Home with both still ticked and step 1 of 4, which looked like it started over).
+    const got = Object.values(w.got || {});
+    if (got.length) { S.finished = { got, marks: w.marks || [] }; go('finished'); refresh().then(() => { if (S.view === 'finished') render(); }); return; }
     // Something was asked for or put off: one calm last screen says what happens next (it used to be a line in the
     // kit's error colour, which read as a failure).
     if ((w.marks || []).length) { S.asked = w.marks; go('asked'); return; }
@@ -631,6 +641,55 @@ function askedView() {
     h('span', { class: 'wz-main' }, h('b', { text: (G[m.id] || {}).name || m.id }), h('small', { text: PASS_STATE_TEXT[m.state] || '' })))))),
   h('button', { class: 'wz-button imp-primary', type: 'button', 'data-asked-done': '1', onclick: () => { S.asked = null; leave(); }, text: 'Done' })];
 }
+/* What one walk step brought in, kept for the walk's done screen (a retry of the same step adds to it). */
+function walkGot() {
+  const w = S.walk, st = w && w.i >= 0 && w.steps[w.i];
+  if (!st || !S.result || !Object.keys(S.result.done || {}).length) return;
+  const prev = (w.got || (w.got = {}))[w.i];
+  w.got[w.i] = { name: st.name, kind: (S.scan && S.scan.kind) || st.kind || (st.ids || [])[0] || st.id, done: { ...(prev ? prev.done : {}), ...S.result.done } };
+}
+/* "3 chats · 2 skills · 4 things about you": what one source brought in, from the engine's done parts. Pure. */
+function cameInLine(d) {
+  const parts = [];
+  if (d.chats) parts.push(plural(d.chats.chats_written || 0, 'chat'));
+  if (d.chats && d.chats.projects) parts.push(plural(d.chats.projects, 'project'));
+  const skills = d.skills ? (d.skills.documents !== undefined ? d.skills.documents : (d.skills.installed || []).length) : 0;
+  if (skills) parts.push(plural(skills, 'skill'));
+  const about = d.about ? (d.about.memory_added || 0) + (d.about.in_fact_store || 0) + (d.about.already_known || 0) + (d.about.not_added || []).length : 0;
+  if (about) parts.push(plural(about, 'thing') + ' about you');
+  if (d.facts && d.facts.facts_added) parts.push(plural(d.facts.facts_added, 'fact'));
+  if (d.personality) parts.push('its personality');
+  if (d.schedules && d.schedules.created) parts.push(plural(d.schedules.created, 'scheduled job'));
+  return parts.join(' · ') || 'Brought in';
+}
+/* The walk's done screen: what came in, what is still on its way, and what comes next. Pure. */
+const andList = names => names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+function finishedText(got, marks) {
+  const names = got.map(g => g.name), name = id => (G[id] || {}).name || WALK_NAME[id] || id;
+  const asked = marks.filter(m => m.state === 'requested').map(m => name(m.id)), later = marks.filter(m => m.state !== 'requested').map(m => name(m.id));
+  const pending = [];
+  if (asked.length) pending.push(`${andList(asked)} ${asked.length > 1 ? 'are' : 'is'} on ${asked.length > 1 ? 'their' : 'its'} way. When the email comes, tap Upload in your Inbox’s “Exports to bring in”.`);
+  if (later.length) pending.push(`${andList(later)} can come later, from “Exports to bring in” in your Inbox.`);
+  return {
+    title: `All set: ${andList(names)} ${names.length > 1 ? 'are' : 'is'} in`,
+    sub: 'Your Wizard knows it from your next chat on.',
+    rows: got.map(g => ({ name: g.name, kind: g.kind, line: cameInLine(g.done) })),
+    pending,
+  };
+}
+function finishedView() {
+  const f = S.finished || { got: [], marks: [] }, t = finishedText(f.got, f.marks);
+  const another = () => { S.finished = null; go('home'); refresh(); };
+  return [h('div', { class: 'imp-center-col imp-finished' }, h('div', { class: 'imp-badge ok', 'aria-hidden': 'true' }, svg('M5 12.5l4.5 4.5L19 7.5')),
+    h('h1', { class: 'imp-h1', text: t.title }), h('p', { class: 'imp-sub', text: t.sub })),
+  h('ul', { class: 'wz-list imp-exports', 'data-finished': '1' }, t.rows.map(r => h('li', { 'data-came-in': r.kind || '' }, h('div', { class: 'wz-row' }, mark(G[r.kind] || G.other),
+    h('span', { class: 'wz-main' }, h('b', { text: r.name }), h('small', { text: r.line }))))),
+    f.marks.map(m => h('li', { 'data-export': m.id, 'data-state': m.state }, h('div', { class: 'wz-row' }, mark(G[m.id]),
+      h('span', { class: 'wz-main' }, h('b', { text: (G[m.id] || {}).name || m.id }), h('small', { text: m.state === 'requested' ? 'Export on its way' : 'Later' })))))),
+  t.pending.length ? h('div', { class: 'imp-still' }, t.pending.map(x => h('p', { class: 'imp-muted', text: x }))) : null,
+  h('button', { class: 'wz-button secondary imp-wide', type: 'button', 'data-bring-another': '1', onclick: another, text: 'Bring in another source' }),
+  pastButton()];
+}
 /* The Inbox thread opens here: one row per export with its state and Upload (the usual upload, preview and import). */
 function exportsView() {
   const rows = S.pass.rows;
@@ -655,11 +714,11 @@ function render() {
   const body = v === 'home' ? homeView() : v === 'guide' ? guideView() : v === 'into' ? intoView()
     : v === 'scanning' ? scanView() : v === 'macpack' ? macPackView() : v === 'exports' ? exportsView()
     : v === 'preview' ? previewView() : v === 'importing' ? busyView('Bringing it in…', 'This takes a moment.')
-    : v === 'done' ? doneView() : v === 'asked' ? askedView() : errorView();
+    : v === 'done' ? doneView() : v === 'asked' ? askedView() : v === 'finished' ? finishedView() : errorView();
   screen.dataset.view = v;
   // Inside the walk every screen says which source it is and where the owner is ("ChatGPT · Step 3 of 3"), counted
   // over the sources he ticked; outside it, the usual four dots.
-  const where = v !== 'home' && v !== 'asked' ? walkWhere(S.walk) : null;
+  const where = v !== 'home' && v !== 'asked' && v !== 'finished' ? walkWhere(S.walk) : null;
   const step = { home: 1, guide: 2, into: 2, scanning: 2, macpack: 2, preview: 3, importing: 3, done: 4 }[v] || 0;
   const canBack = ['guide', 'into', 'scanning', 'preview', 'error', 'exports', 'asked'].includes(v);
   const top = h('div', { class: 'imp-top' },
@@ -687,6 +746,12 @@ function importState(i) {
 }
 const cameIn = i => ['imported', 'partly'].includes(importState(i));
 const didntFinish = i => importState(i) === 'failed';
+/* The newest import that came in from the Mac's copy of this source (Inbox/"Hermes on this Mac.zip", BringFromMac.swift
+ * zipName; kind hermes or claude-code). */
+function macBroughtIn(kind) {
+  const hits = S.imports.filter(i => cameIn(i) && !i.dest && i.kind === kind && /(^|\/)([^/]* on this Mac|mac-[^/]*)\.zip$/.test(String(i.source || '')));
+  return hits.sort((a, b) => (b.imported_at || b.archived_at) - (a.imported_at || a.archived_at))[0] || null;
+}
 function broughtIn(path, self) {
   const hits = S.imports.filter(i => cameIn(i) && typeof i.source === 'string'
     && (i.source === path || i.source.endsWith('/' + path)) && (!self || i.dest));
@@ -946,7 +1011,7 @@ function tellHost() {
 for (const ev of ['dragover', 'drop']) document.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop' && e.dataTransfer && e.dataTransfer.files.length) { if (S.view !== 'exports' && (S.view !== 'guide' || PASS_ACCOUNTS.includes(S.source))) { S.source = S.source && !PASS_ACCOUNTS.includes(S.source) ? S.source : 'other'; S.passGuide = ''; go('guide'); } addFiles(e.dataTransfer.files); } });
 $('file').addEventListener('change', e => { addFiles(e.target.files); e.target.value = ''; });
 if (WA) {
-  WA.ready({ name: 'importer', version: '0.1.19' });
+  WA.ready({ name: 'importer', version: '0.1.20' });
   WA.back.register({ canGoBack: () => S.view !== 'home', back });
 } else if (!EMBEDDED) say('Wizard system functions are unavailable. Open the Importer through Wizard.', true, true);
 // Mac setup shows this screen before Wizard's own window exists (no shell, so no WizardApp): it works on its own there.

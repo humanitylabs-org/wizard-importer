@@ -310,7 +310,7 @@ console.log(JSON.stringify([walkSteps(cands, all), walkSteps(cands, new Set(['ma
         # The rows Home shows (and so the walk) are always Hermes, Claude Code, ChatGPT, Claude, whatever answers first.
         code = ("const G = { hermes: { name: 'Hermes', tile: 'h' }, 'claude-code': { name: 'Claude Code', tile: 'c' }, chatgpt: { name: 'ChatGPT', tile: 'g' },"
                 " claude: { name: 'Claude', tile: 'a' }, other: { name: 'Other' } };\nconst MAC_SUB = { hermes: 'Hermes', 'claude-code': 'Claude Code' };\n"
-                "const macLine = () => ''; const macWhere = () => ''; const macWorth = () => true; const broughtIn = () => null; const doneSub = () => '';"
+                "const macLine = () => ''; const macWhere = () => ''; const macWorth = () => true; const broughtIn = () => null; const macBroughtIn = () => null; const doneSub = () => '';"
                 " const estText = () => ''; const localTitle = s => s.label; const tileName = id => id === 'hermes' ? 'Another Hermes agent' : G[id].name;\n"
                 + piece('const PASS_ACCOUNTS', 'const PASS_STATE_TEXT') + piece('function passCandidates', '/* The walk Next starts'))
         runs = []
@@ -418,3 +418,46 @@ console.log(JSON.stringify(sent));""")
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class WalkDoneScreenTests(unittest.TestCase):
+    """Miguel, 16 Dec 2026: after Hermes and Claude Code came in, the Importer went back to Home with both still ticked
+    and step 1 of 4, which looked like it started over. The walk now ends on one done screen."""
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_done_screen_says_what_came_in_and_what_is_on_its_way(self):
+        code = ("const G = { chatgpt: { name: 'ChatGPT' }, claude: { name: 'Claude' } };\nconst WALK_NAME = {};\n" + FMT
+                + piece('function cameInLine', 'function finishedView'))
+        got = node(code + """
+const hermes = { name: 'Hermes Agent', kind: 'hermes', done: { chats: { chats_written: 14 }, skills: { installed: [{}, {}, {}] }, about: { memory_added: 2, not_added: ['x'] } } };
+const cc = { name: 'Claude Code', kind: 'claude-code', done: { chats: { chats_written: 31, projects: 4 } } };
+console.log(JSON.stringify([finishedText([hermes, cc], []), finishedText([cc], [{ id: 'chatgpt', state: 'requested' }, { id: 'claude', state: 'later' }]),
+  cameInLine({}), cameInLine({ skills: { documents: 2 }, facts: { facts_added: 1 }, personality: true })]));""")
+        both, one, empty, other = got
+        self.assertEqual(both['title'], 'All set: Hermes Agent and Claude Code are in')
+        self.assertEqual([r['line'] for r in both['rows']], ['14 chats · 3 skills · 3 things about you', '31 chats · 4 projects'])
+        self.assertEqual(both['pending'], [])
+        self.assertEqual(one['title'], 'All set: Claude Code is in')
+        self.assertEqual(len(one['pending']), 2)
+        self.assertIn('ChatGPT is on its way', one['pending'][0])
+        self.assertIn('Claude can come later', one['pending'][1])
+        self.assertEqual(empty, 'Brought in')
+        self.assertEqual(other, '2 skills · 1 fact · its personality')
+
+    def test_the_walk_ends_on_the_done_screen_and_unticks_what_it_walked(self):
+        end = piece('function walkNext', '/* The guide inside the pass')
+        self.assertIn("for (const id of w.ids || []) S.pass.ticked.delete(id);", end)
+        self.assertLess(end.index("go('finished')"), end.index("go('asked')"))
+        self.assertIn("ids: [...S.pass.ticked]", JS)
+        # The done screen has no step dots and no walk header: it is not step 1 of 4.
+        self.assertIn("v !== 'finished' ? walkWhere(S.walk)", JS)
+        self.assertNotIn("finished:", piece('const step = {', '\n'))
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_a_mac_source_already_brought_in_starts_unticked(self):
+        code = "const cameIn = i => i.state === 'imported';\n" + piece('function macBroughtIn', 'function broughtIn')
+        got = node("const S = { imports: [{ kind: 'hermes', source: '/m/Inbox/Hermes on this Mac.zip', state: 'imported', imported_at: 5 },"
+                   " { kind: 'claude-code', source: '/m/Inbox/x.zip', state: 'imported', imported_at: 5 },"
+                   " { kind: 'claude-code', source: '/m/Inbox/Claude Code on this Mac.zip', state: 'failed' }] };\n" + code
+                   + "console.log(JSON.stringify([!!macBroughtIn('hermes'), !!macBroughtIn('claude-code')]));")
+        self.assertEqual(got, [True, False])

@@ -3,7 +3,9 @@
 // Every combination of Hermes, Claude Code, ChatGPT and Claude, with and without the Mac bridge, at phone width and at
 // the width of the Wizard docked pane on a desktop. Asserts: the walk follows Home's order; every screen of the walk
 // says "<source> · Step i of n"; ChatGPT's step shows the Export data row picture; the last screen after asking is a
-// calm step (no error colour anywhere); Later works.
+// calm step (no error colour anywhere); Later works. After the last picked source, a walk that brought something in ends
+// on one done screen ("All set: Hermes Agent and Claude Code are in", what came in, exports still on their way, Bring in
+// another source), never back on Home with the finished sources still ticked (Miguel, 16 Dec 2026).
 // Usage: QA_PLAYWRIGHT=<playwright-core dir> QA_CHROMIUM=/usr/bin/chromium [QA_OUT=dir] [QA_SHOTS=1] node tests/qa_walk.cjs
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path');
@@ -26,11 +28,12 @@ function fakeBox(mac) {
       { id: 'hermes', label: 'Hermes', chats: 40, skills: 5, memories: 2, worth: true, folder: '~/.hermes' }], pack: { state: 'idle' } } : { available: false };
     if (p === '/api/mac/pack') { box.packs++; box.pending = body.ids; box.log.push('pack:' + body.ids.join('+')); return { state: 'packing' }; }
     if (p === '/api/mac/status') {
-      const paths = (box.pending || []).map(id => `Inbox/mac-${id}-${box.packs}.zip`);
-      for (const [i, pth] of paths.entries()) if (!box.files.some(f => f.path === pth)) box.files.push({ path: pth, name: pth.slice(6), kind: box.pending[i], size: 1e6, modified: box.packs });
+      const paths = (box.pending || []).map(id => `Inbox/${id === 'hermes' ? 'Hermes' : 'Claude Code'} on this Mac.zip`);
+      for (const [i, pth] of paths.entries()) { box.files = box.files.filter(f => f.path !== pth); box.files.push({ path: pth, name: pth.slice(6), kind: box.pending[i], size: 1e6, modified: box.packs }); }
       return { state: 'done', done: paths.map(x => x.slice(6)), paths };
     }
-    if (p === '/api/mac/clean') { box.cleans++; box.log.push('clean'); return { ok: true }; }
+    // Like the Mac's bring-clean (BringFromMac.swift): the copies it made leave Inbox.
+    if (p === '/api/mac/clean') { box.cleans++; box.log.push('clean'); box.files = box.files.filter(f => !/ on this Mac\.zip$/.test(f.path)); return { ok: true }; }
     if (p === '/api/exports') {
       if (method === 'POST') { box.exports[body.source] = { state: body.state, at: 1797400000 }; box.log.push('export:' + body.source + ':' + body.state); }
       return { sources: Object.entries(box.exports).map(([id, v]) => ({ id, name: NAME[id], label: v.state, ...v })) };
@@ -41,7 +44,12 @@ function fakeBox(mac) {
       return { import_id: 'imp-' + kind, kind, source: NAME[kind], counts: { chats: 3, memories: 1 }, draft_facts: ['Likes tea'], new_skills: [], new_skill_count: 0, personality: { found: false } };
     }
     if (p === '/api/progress') return { state: 'done' };
-    if (p === '/api/import') { box.log.push('import:' + body.import_id); return { import_id: body.import_id, done: { chats: { chats_written: 3, folder: 'Imported/' + body.import_id.slice(4) } } }; }
+    if (p === '/api/import') {
+      box.log.push('import:' + body.import_id);
+      const kind = body.import_id.slice(4), file = box.files.find(f => f.kind === kind);
+      box.imports.push({ import_id: body.import_id, kind, label: NAME[kind], source: '/media/' + (file ? file.path : kind), state: 'imported', imported_at: Date.now() / 1000, archived_chats: 3 });
+      return { import_id: body.import_id, done: { chats: { chats_written: 3, folder: 'Imported/' + kind }, skills: { installed: kind === 'hermes' ? [{ name: 'a' }, { name: 'b' }] : [] } } };
+    }
     if (p === '/api/switches') return { switches: [] };
     return null;
   };
@@ -162,7 +170,33 @@ async function runCombo(browser, sizeName, mac, picked, opts = {}) {
       }
     }
     const asked = picked.filter(id => ['chatgpt', 'claude'].includes(id));
-    if (asked.length) {
+    const came = mac ? picked.filter(id => !['chatgpt', 'claude'].includes(id)) : [];
+    if (came.length) {
+      // Something came in: one done screen, never Home with the sources still ticked.
+      await waitView(pg, 'finished');
+      assert.equal(await where(pg), '', `${tag}: done screen has no step header`);
+      const names = came.map(id => NAME[id]);
+      const title = `All set: ${names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0]} ${names.length > 1 ? 'are' : 'is'} in`;
+      assert.equal(await pg.$eval('.imp-h1', h => h.textContent), title, `${tag}: done title`);
+      const rows = await pg.$$eval('[data-finished] li[data-came-in]', ls => ls.map(l => [l.dataset.cameIn, l.querySelector('small').textContent]));
+      assert.deepEqual(rows.map(r => r[0]), came, `${tag}: one row per source that came in`);
+      for (const [k, line] of rows) assert.match(line, k === 'hermes' ? /^3 chats · 2 skills$/ : /^3 chats$/, `${tag}: what came in from ${k}`);
+      assert.deepEqual(await pg.$$eval('[data-finished] [data-export]', ns => ns.map(n => n.dataset.export)), asked, `${tag}: exports still pending`);
+      if (asked.length) assert.match(await pg.$eval('.imp-still', n => n.textContent), opts.later ? /can come later/ : /on (its|their) way/);
+      assert.equal(await pg.$$eval('.imp-dots', n => n.length), 0, `${tag}: no step 1 of 4 on the done screen`);
+      assert.ok(await pg.$('[data-bring-another]'), `${tag}: a way to bring in another source`);
+      assert.deepEqual(await noRed(pg), [], `${tag}: red text on the done screen`);
+      if (shots && opts.shot) await pg.screenshot({ path: path.join(out, `${tag}-z-finished.png`), fullPage: true });
+      await pg.click('[data-bring-another]');
+      await waitView(pg, 'home');
+      await pg.waitForFunction(n => (document.querySelector('.imp-past') || {}).textContent === `Already brought in (${n})`, came.length, { timeout: 5000 }).catch(() => {});
+      // Home again only by the owner's tap: nothing ticked, what came in says Brought in, the count is right.
+      const ticked = await pg.$$eval('[data-pass-tick][aria-pressed="true"]', ns => ns.map(n => n.dataset.passTick));
+      assert.deepEqual(ticked, [], `${tag}: finished sources stay unticked (${ticked})`);
+      for (const id of came) { const t = await pg.$eval(`[data-pass="mac:${id}"] small`, n => n.textContent); assert.match(t, /^Brought in today/, `${tag}: ${id} row says Brought in (${t})`); }
+      assert.equal(await pg.$eval('.imp-past', b => b.textContent), `Already brought in (${came.length})`);
+      if (shots && opts.shot) await pg.screenshot({ path: path.join(out, `${tag}-zz-home-after.png`), fullPage: true });
+    } else if (asked.length) {
       await waitView(pg, 'asked');
       assert.equal(await where(pg), '', `${tag}: last screen has no step header`);
       const title = await pg.$eval('.imp-h1', h => h.textContent);
