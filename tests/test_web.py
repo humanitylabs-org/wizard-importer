@@ -286,21 +286,108 @@ class ExportPassTests(unittest.TestCase):
     """Issue 28 (standard since issue 31): ask for ChatGPT and Claude in one pass, bring the rest in, upload the zips later."""
 
     @unittest.skipUnless(shutil.which('node'), 'node not installed')
-    def test_walk_asks_chatgpt_then_claude_then_brings_in_what_is_here(self):
-        code = "const PASS_ACCOUNTS = ['chatgpt', 'claude'];\n" + piece('function walkSteps', 'function homeView')
+    def test_walk_follows_the_order_home_shows(self):
+        # Miguel, 16 Dec 2026: he ticked Hermes, Claude Code and ChatGPT and was walked through ChatGPT first. The walk is
+        # now one step per ticked source, in the order Home lists them.
+        code = "const PASS_ACCOUNTS = ['chatgpt', 'claude'];\n" + piece('const WALK_NAME', 'function walkWhere')
         got = node(code + """
 const cands = [{ id: 'mac:hermes', t: 'mac', src: 'hermes' }, { id: 'mac:claude-code', t: 'mac', src: 'claude-code' },
-  { id: 'local:/h', t: 'local', src: 'hermes', path: '/h' }, { id: 'acct:claude', t: 'acct', src: 'claude' },
-  { id: 'acct:chatgpt', t: 'acct', src: 'chatgpt' }, { id: 'guide:claude-code', t: 'guide', src: 'claude-code' }];
+  { id: 'local:/h', t: 'local', src: 'hermes', path: '/h', title: 'Hermes profile x' }, { id: 'acct:chatgpt', t: 'acct', src: 'chatgpt' },
+  { id: 'acct:claude', t: 'acct', src: 'claude' }, { id: 'guide:claude-code', t: 'guide', src: 'claude-code' }];
 const all = new Set(cands.map(c => c.id));
 console.log(JSON.stringify([walkSteps(cands, all), walkSteps(cands, new Set(['mac:hermes', 'mac:claude-code'])),
   walkSteps(cands, new Set(['acct:claude'])), walkSteps(cands, new Set())]));""")
-        self.assertEqual(got[0], [{'t': 'acct', 'id': 'chatgpt'}, {'t': 'acct', 'id': 'claude'}, {'t': 'mac', 'ids': ['hermes', 'claude-code']},
-                                  {'t': 'local', 'path': '/h', 'kind': 'hermes'}, {'t': 'guide', 'id': 'claude-code'}])
-        # Unticking ChatGPT and Claude: only the imports, no account step (so nothing is asked for, no thread).
-        self.assertEqual(got[1], [{'t': 'mac', 'ids': ['hermes', 'claude-code']}])
-        self.assertEqual(got[2], [{'t': 'acct', 'id': 'claude'}])
+        self.assertEqual(got[0], [{'t': 'mac', 'ids': ['hermes'], 'name': 'Hermes Agent'}, {'t': 'mac', 'ids': ['claude-code'], 'name': 'Claude Code'},
+                                  {'t': 'local', 'path': '/h', 'kind': 'hermes', 'name': 'Hermes profile x'},
+                                  {'t': 'acct', 'id': 'chatgpt', 'name': 'ChatGPT'}, {'t': 'acct', 'id': 'claude', 'name': 'Claude'},
+                                  {'t': 'guide', 'id': 'claude-code', 'name': 'Claude Code'}])
+        self.assertEqual([s['name'] for s in got[1]], ['Hermes Agent', 'Claude Code'])
+        self.assertEqual(got[2], [{'t': 'acct', 'id': 'claude', 'name': 'Claude'}])
         self.assertEqual(got[3], [])
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_home_lists_hermes_and_claude_code_before_chatgpt_and_claude(self):
+        # The rows Home shows (and so the walk) are always Hermes, Claude Code, ChatGPT, Claude, whatever answers first.
+        code = ("const G = { hermes: { name: 'Hermes', tile: 'h' }, 'claude-code': { name: 'Claude Code', tile: 'c' }, chatgpt: { name: 'ChatGPT', tile: 'g' },"
+                " claude: { name: 'Claude', tile: 'a' }, other: { name: 'Other' } };\nconst MAC_SUB = { hermes: 'Hermes', 'claude-code': 'Claude Code' };\n"
+                "const macLine = () => ''; const macWhere = () => ''; const macWorth = () => true; const broughtIn = () => null; const doneSub = () => '';"
+                " const estText = () => ''; const localTitle = s => s.label; const tileName = id => id === 'hermes' ? 'Another Hermes agent' : G[id].name;\n"
+                + piece('const PASS_ACCOUNTS', 'const PASS_STATE_TEXT') + piece('function passCandidates', '/* The walk Next starts'))
+        runs = []
+        for mac, local in (("[{ id: 'claude-code', label: 'Claude Code' }, { id: 'hermes', label: 'Hermes' }]", '[]'),
+                           ('[]', '[]'), ("[{ id: 'claude-code', label: 'Claude Code' }]", "[{ kind: 'hermes', path: '/h', label: 'Hermes on this box' }]")):
+            runs.append(node(code + "let S = { mac: { available: true, found: %s }, sources: { local: %s } };\n" % (mac, local)
+                             + "console.log(JSON.stringify(passCandidates().map(c => c.src)));"))
+        self.assertEqual(runs[0], ['hermes', 'claude-code', 'chatgpt', 'claude'])
+        self.assertEqual(runs[1], ['hermes', 'claude-code', 'chatgpt', 'claude'])
+        self.assertEqual(runs[2], ['hermes', 'claude-code', 'chatgpt', 'claude'])
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_every_screen_of_the_walk_says_which_source_and_step(self):
+        code = piece('function walkWhere', '/* The done screen') + piece('function doneLabel', 'function homeView')
+        got = node(code + """
+const steps = [{ name: 'Hermes Agent' }, { name: 'Claude Code' }, { name: 'ChatGPT' }];
+const w = i => ({ steps, i, marks: [] });
+console.log(JSON.stringify([walkWhere(w(0)), walkWhere(w(2)).text, walkWhere(null), walkWhere(w(-1)),
+  doneLabel(w(0), 0), doneLabel(w(1), 0), doneLabel(w(2), 0), doneLabel({ steps, i: 2, marks: [{ id: 'chatgpt' }] }, 0), doneLabel(null, 0), doneLabel(w(0), 1)]));""")
+        self.assertEqual(got[0], {'text': 'Hermes Agent · Step 1 of 3', 'step': 1, 'of': 3})
+        self.assertEqual(got[1], 'ChatGPT · Step 3 of 3')
+        self.assertIsNone(got[2])
+        self.assertFalse(got[3])
+        self.assertEqual(got[4:], ['Next: Claude Code', 'Next: ChatGPT', 'Done', 'Next', 'Done', 'Next'])
+        render = piece('function render()', 'function banner')
+        self.assertIn('walkWhere(S.walk)', render)
+        self.assertIn("'data-walk-where'", render)
+        # The onboarding card hides the four dots, never the walk's place.
+        css = (ROOT / 'web/styles.css').read_text()
+        self.assertIn('html[data-embedded="1"] .imp-dots { visibility: hidden; }', css)
+        self.assertNotIn('data-embedded="1"] .imp-where', css)
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_the_last_screen_after_asking_is_a_calm_step_not_an_error_line(self):
+        # Miguel, 16 Dec 2026: "Your exports wait in one thread in your Inbox…" showed in the kit's error colour.
+        self.assertNotIn('Your exports wait in one thread', JS)
+        walk = piece('function walkNext', 'function passGuideView')
+        self.assertIn("go('asked')", walk)
+        self.assertNotIn('say(', walk)
+        code = "const G = { chatgpt: { name: 'ChatGPT' }, claude: { name: 'Claude' } };\n" + piece('function askedText', 'function askedView')
+        got = node(code + """console.log(JSON.stringify([askedText([{ id: 'chatgpt', state: 'requested' }]),
+  askedText([{ id: 'chatgpt', state: 'requested' }, { id: 'claude', state: 'requested' }]), askedText([{ id: 'claude', state: 'later' }])]));""")
+        self.assertEqual(got[0]['title'], 'Your export is on its way')
+        self.assertIn('ChatGPT will email you a download link', got[0]['sub'])
+        self.assertIn('In your Inbox, open “Exports to bring in”.', got[0]['steps'])
+        self.assertEqual(got[1]['title'], 'Your exports are on their way')
+        self.assertIn('ChatGPT and Claude', got[1]['sub'])
+        self.assertEqual(got[2]['title'], 'Saved for later')
+        self.assertIn('Tap “Ask Claude for it”, then “Upload”', got[2]['steps'][1])
+        self.assertNotIn('…', json.dumps(got, ensure_ascii=False))
+        # A plain note is never painted in the error colour; only real failures pass error=true.
+        self.assertIn("s.classList.toggle('note', !error)", JS)
+        css = (ROOT / 'web/wizard-ui.css').read_text()
+        self.assertIn('.wz-status.note { color: var(--ink-2);', css)
+        asked = piece('function askedView', '/* The Inbox thread opens here')
+        self.assertNotIn('danger', asked)
+        self.assertNotIn('warn', asked)
+
+    def test_chatgpt_step_shows_the_export_data_row(self):
+        guides = (ROOT / 'web/guides.js').read_text()
+        self.assertIn("shot: { id: 'chatgpt-export'", guides)
+        shots = (ROOT / 'web/shots.js').read_text()
+        self.assertIn("'chatgpt-export': 'data:image/webp;base64,", shots)
+        self.assertTrue((ROOT / 'assets/chatgpt-export-row.png').is_file())
+        html = (ROOT / 'web/index.html').read_text()
+        self.assertLess(html.index('shots.js'), html.index('app.js'))
+        self.assertIn('shot(s.shot)', piece('function passGuideView', 'async function passMark'))
+
+    def test_a_failed_source_in_the_walk_can_be_skipped(self):
+        err = piece('function errorView', 'function option')
+        self.assertIn("'data-walk-skip'", err)
+        self.assertIn('walkNext()', err)
+
+    def test_a_mac_copy_waits_for_the_previous_clean_up(self):
+        # One Mac step per source now: the clean-up of the first copy must finish before the next pack starts.
+        self.assertIn('S.cleaning = api(', piece('function finish', 'function leave'))
+        self.assertIn('await c;', piece('async function macBring', 'function paintMac'))
 
     def test_no_screen_in_the_pass_waits_on_email(self):
         guide = piece('function passGuideView', 'async function passMark')

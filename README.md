@@ -34,3 +34,12 @@ put off is kept on the box (`/data/export-pass.json`) and served as one item of 
 its state and **Upload** (the usual upload, preview and import; the row then says brought in). Nothing in the Importer
 waits on an email or shows a spinner for one (issue 28; on for everyone, also inside onboarding, since issue 31).
 
+Since 0.1.19 (Miguel's fresh-Mac test, 16 Dec 2026): Home always lists Hermes, Claude Code, ChatGPT, Claude, and Next
+walks the ticked ones in that same order, one step per source. Every screen of the walk says which source and where
+(`Hermes Agent · Step 1 of 3` … `ChatGPT · Step 3 of 3`), and each done screen names the next source. ChatGPT's step
+shows a picture of the exact settings row to click (`assets/chatgpt-export-row.png`, inlined into `web/shots.js` by
+`tools/make_shots.py`, since the inline package ships text files only). After asking, the walk ends on a calm last
+screen ("Your export is on its way", three steps), never a line in the error colour. Browser QA of every combination,
+with and without the Mac bridge, at phone and docked-pane widths:
+`QA_PLAYWRIGHT=<playwright-core> QA_CHROMIUM=/usr/bin/chromium node tests/qa_walk.cjs`.
+
