@@ -56,7 +56,10 @@ function fakeBox(mac) {
   return box;
 }
 
-async function page(browser, size, mac) {
+// host: the Importer as the shell's chat onboarding holds it (a pane frame whose parent answers the onboarding's
+// { source: 'wizard-onboarding', step: 'importer', live: true }), Miguel, 17 Dec 2026.
+const HOST = '<!doctype html><body style="margin:0;background:#151225"><iframe id="imp" src="/" style="border:0;width:100vw;height:100vh"></iframe><script>window.__told=[];addEventListener("message",e=>{const d=e.data;if(!d||d.source!=="wizard-importer"||!d.event)return;__told.push(d.event);e.source.postMessage({source:"wizard-onboarding",step:"importer",live:true},"*")})</script>';
+async function page(browser, size, mac, host) {
   const box = fakeBox(mac);
   const ctx = await browser.newContext({ viewport: size, deviceScaleFactor: 2, colorScheme: 'dark' });
   await ctx.addInitScript(() => {
@@ -68,6 +71,7 @@ async function page(browser, size, mac) {
     const u = new URL(r.request().url());
     if (u.origin !== origin) return r.fulfill({ status: 204, body: '' });
     const p = u.pathname;
+    if (p === '/__host') return r.fulfill({ body: HOST, contentType: 'text/html' });
     if (p.startsWith('/api/')) {
       let body = null; try { body = r.request().postDataJSON(); } catch (_) { /* GET */ }
       const j = box.handle(p, r.request().method(), body);
@@ -83,8 +87,10 @@ async function page(browser, size, mac) {
   const pg = await ctx.newPage();
   const errors = [];
   pg.on('pageerror', e => errors.push(String(e)));
-  await pg.goto(origin + '/');
-  return { pg, ctx, box, errors };
+  if (!host) { await pg.goto(origin + '/'); return { pg, ctx, box, errors, top: pg }; }
+  await pg.goto(origin + '/__host');
+  await pg.waitForFunction(() => document.getElementById('imp').contentDocument?.querySelector('#pass-next'));
+  return { pg: pg.frames().find(f => f !== pg.mainFrame()), ctx, box, errors, top: pg };
 }
 
 const where = pg => pg.$eval('#screen', s => (s.querySelector('[data-walk-where]') || {}).dataset?.walkWhere || '').catch(() => '');
@@ -109,8 +115,9 @@ async function noRed(pg) {
 }
 
 async function runCombo(browser, sizeName, mac, picked, opts = {}) {
-  const { pg, ctx, box, errors } = await page(browser, WIDTHS[sizeName], mac);
-  const tag = `${sizeName}-${mac ? 'mac' : 'nomac'}-${picked.join('+') || 'none'}${opts.later ? '-later' : ''}`;
+  const { pg, ctx, box, errors, top } = await page(browser, WIDTHS[sizeName], mac, opts.host);
+  const tag = `${sizeName}-${mac ? 'mac' : 'nomac'}-${picked.join('+') || 'none'}${opts.later ? '-later' : ''}${opts.host ? '-onboarding' : ''}`;
+  const told = () => top.evaluate(() => window.__told || []);
   const seen = [];
   try {
     await pg.waitForSelector('#pass-next');
@@ -124,7 +131,7 @@ async function runCombo(browser, sizeName, mac, picked, opts = {}) {
       const on = await pg.$eval(`[data-pass-tick="${r}"]`, b => b.getAttribute('aria-pressed') === 'true');
       if (on !== want) await pg.click(`[data-pass-tick="${r}"]`);
     }
-    if (shots && opts.shot) await pg.screenshot({ path: path.join(out, `${tag}-0-home.png`), fullPage: true });
+    if (shots && opts.shot) await top.screenshot({ path: path.join(out, `${tag}-0-home.png`), fullPage: true });
     if (!picked.length) { assert.equal(await pg.$eval('#pass-next', b => b.disabled), true); return { tag, seen }; }
     await pg.click('#pass-next');
     const n = picked.length;
@@ -144,28 +151,28 @@ async function runCombo(browser, sizeName, mac, picked, opts = {}) {
           assert.ok(box2.width > 200 && box2.width <= WIDTHS[sizeName].width, `${tag}: picture width ${box2.width}`);
         }
         seen.push(await where(pg));
-        if (shots && opts.shot) await pg.screenshot({ path: path.join(out, `${tag}-${i + 1}-${id}.png`), fullPage: true });
+        if (shots && opts.shot) await top.screenshot({ path: path.join(out, `${tag}-${i + 1}-${id}.png`), fullPage: true });
         await pg.click(opts.later ? '[data-pass-later]' : '[data-pass-requested]');
       } else if (mac) {
         await waitView(pg, 'preview');
         assert.equal(await where(pg), label, `${tag}: header on ${id} preview`);
         assert.match(await pg.$eval('.imp-h1', h => h.textContent), new RegExp(NAME[id]));
         seen.push(await where(pg));
-        if (shots && opts.shot) await pg.screenshot({ path: path.join(out, `${tag}-${i + 1}-${id}-preview.png`), fullPage: true });
+        if (shots && opts.shot) await top.screenshot({ path: path.join(out, `${tag}-${i + 1}-${id}-preview.png`), fullPage: true });
         await pg.click('#import');
         await waitView(pg, 'done');
         assert.equal(await where(pg), label, `${tag}: header on ${id} done`);
         const next = await pg.$eval('[data-done-next]', b => b.textContent);
         const expect = i + 1 < n ? `Next: ${NAME[picked[i + 1]]}` : 'Done';
         assert.equal(next, expect, `${tag}: done button`);
-        if (shots && opts.shot) await pg.screenshot({ path: path.join(out, `${tag}-${i + 1}-${id}-done.png`), fullPage: true });
+        if (shots && opts.shot) await top.screenshot({ path: path.join(out, `${tag}-${i + 1}-${id}-done.png`), fullPage: true });
         await pg.click('[data-done-next]');
       } else {
         // No Mac bridge: Hermes / Claude Code are their how-to guide, with Next.
         assert.equal(v, 'guide');
         assert.equal(await where(pg), label, `${tag}: header on ${id} guide`);
         seen.push(await where(pg));
-        if (shots && opts.shot) await pg.screenshot({ path: path.join(out, `${tag}-${i + 1}-${id}.png`), fullPage: true });
+        if (shots && opts.shot) await top.screenshot({ path: path.join(out, `${tag}-${i + 1}-${id}.png`), fullPage: true });
         await pg.click('[data-walk-next]');
       }
     }
@@ -185,8 +192,24 @@ async function runCombo(browser, sizeName, mac, picked, opts = {}) {
       if (asked.length) assert.match(await pg.$eval('.imp-still', n => n.textContent), opts.later ? /can come later/ : /on (its|their) way/);
       assert.equal(await pg.$$eval('.imp-dots', n => n.length), 0, `${tag}: no step 1 of 4 on the done screen`);
       assert.ok(await pg.$('[data-bring-another]'), `${tag}: a way to bring in another source`);
+      // Miguel, 17 Dec 2026: no "Already brought in (n)" link here, the list above already says it
+      assert.equal(await pg.$('.imp-past'), null, `${tag}: no Already brought in link on the done screen`);
       assert.deepEqual(await noRed(pg), [], `${tag}: red text on the done screen`);
-      if (shots && opts.shot) await pg.screenshot({ path: path.join(out, `${tag}-z-finished.png`), fullPage: true });
+      if (opts.host) {
+        // inside the chat onboarding: the shell heard the walk end, and Continue setup leads (primary, above Bring in another)
+        assert.deepEqual(await told(), ['walk-done'], `${tag}: the shell is told the walk ended, once`);
+        await pg.waitForSelector('[data-continue-setup]', { timeout: 5000 });
+        const order = await pg.$$eval('.imp-stage > button', bs => bs.map(b => b.dataset.continueSetup ? 'continue' : b.dataset.bringAnother ? 'another' : b.className));
+        assert.deepEqual(order, ['continue', 'another'], `${tag}: Continue setup, then Bring in another source`);
+        assert.match(await pg.$eval('[data-continue-setup]', b => b.className), /imp-primary/);
+      } else assert.equal(await pg.$('[data-continue-setup]'), null, `${tag}: no Continue setup outside the onboarding`);
+      if (shots && opts.shot) await top.screenshot({ path: path.join(out, `${tag}-z-finished.png`), fullPage: true });
+      if (opts.host) {
+        await pg.click('[data-continue-setup]');
+        await top.waitForFunction(() => (window.__told || []).includes('continue'), null, { timeout: 5000 }).catch(() => {});
+        assert.deepEqual(await told(), ['walk-done', 'continue'], `${tag}: Continue setup tells the shell`);
+        return { tag, seen };
+      }
       await pg.click('[data-bring-another]');
       await waitView(pg, 'home');
       await pg.waitForFunction(n => (document.querySelector('.imp-past') || {}).textContent === `Already brought in (${n})`, came.length, { timeout: 5000 }).catch(() => {});
@@ -195,14 +218,20 @@ async function runCombo(browser, sizeName, mac, picked, opts = {}) {
       assert.deepEqual(ticked, [], `${tag}: finished sources stay unticked (${ticked})`);
       for (const id of came) { const t = await pg.$eval(`[data-pass="mac:${id}"] small`, n => n.textContent); assert.match(t, /^Brought in today/, `${tag}: ${id} row says Brought in (${t})`); }
       assert.equal(await pg.$eval('.imp-past', b => b.textContent), `Already brought in (${came.length})`);
-      if (shots && opts.shot) await pg.screenshot({ path: path.join(out, `${tag}-zz-home-after.png`), fullPage: true });
+      if (shots && opts.shot) await top.screenshot({ path: path.join(out, `${tag}-zz-home-after.png`), fullPage: true });
     } else if (asked.length) {
       await waitView(pg, 'asked');
       assert.equal(await where(pg), '', `${tag}: last screen has no step header`);
       const title = await pg.$eval('.imp-h1', h => h.textContent);
       assert.equal(title, opts.later ? 'Saved for later' : asked.length > 1 ? 'Your exports are on their way' : 'Your export is on its way');
       assert.equal(await pg.$$eval('[data-asked] li', l => l.length) >= 2, true);
-      if (shots && opts.shot) await pg.screenshot({ path: path.join(out, `${tag}-z-asked.png`), fullPage: true });
+      if (shots && opts.shot) await top.screenshot({ path: path.join(out, `${tag}-z-asked.png`), fullPage: true });
+      if (opts.host) {
+        await pg.waitForSelector('[data-continue-setup]', { timeout: 5000 });
+        assert.deepEqual(await told(), [opts.later ? 'hello' : 'walk-done'], `${tag}: an export asked for ends the step; all put off only asks`);
+        await pg.click('[data-continue-setup]');
+        return { tag, seen };
+      }
       await pg.click('[data-asked-done]');
     }
     await waitView(pg, 'home');
@@ -233,6 +262,11 @@ async function runCombo(browser, sizeName, mac, picked, opts = {}) {
     for (const sizeName of Object.keys(WIDTHS)) {
       try { results.push(await runCombo(browser, sizeName, true, ['hermes', 'chatgpt', 'claude'], { later: true, shot: true })); }
       catch (e) { fails.push(`${sizeName} later: ${e.message.split('\n')[0]}`); }
+    }
+    // inside the shell's chat onboarding (Miguel's walk: Hermes, Claude Code, ChatGPT; and exports only, asked or put off)
+    for (const [picked, o] of [[['hermes', 'claude-code', 'chatgpt'], {}], [['chatgpt'], {}], [['chatgpt', 'claude'], { later: true }]]) {
+      try { results.push(await runCombo(browser, 'pane', true, picked, { ...o, host: true, shot: true })); }
+      catch (e) { fails.push(`pane onboarding ${picked.join('+')}: ${e.message.split('\n')[0]}`); }
     }
   } finally { await browser.close(); }
   fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify({ results, fails }, null, 1));
