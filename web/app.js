@@ -577,6 +577,10 @@ function walkNext() {
     // Something came in: one clear done screen (Miguel, 16 Dec 2026: after Hermes and Claude Code the Importer went
     // back to Home with both still ticked and step 1 of 4, which looked like it started over).
     const got = Object.values(w.got || {});
+    // The walk is over and something came in or is on its way: the shell's onboarding hears it (its Importer step
+    // ticks and Done, next step glows). Only putting everything off is not the step done.
+    // (all put off: only asks whether the onboarding holds this pane, so its last screen can offer Continue setup)
+    tellShell(got.length || (w.marks || []).some(m => m.state === 'requested') ? 'walk-done' : 'hello');
     if (got.length) { S.finished = { got, marks: w.marks || [] }; go('finished'); refresh().then(() => { if (S.view === 'finished') render(); }); return; }
     // Something was asked for or put off: one calm last screen says what happens next (it used to be a line in the
     // kit's error colour, which read as a failure).
@@ -639,7 +643,7 @@ function askedView() {
   h('ol', { class: 'imp-num', 'data-asked': '1' }, t.steps.map(s => h('li', { text: s }))),
   h('ul', { class: 'wz-list imp-exports' }, marks.map(m => h('li', { 'data-export': m.id, 'data-state': m.state }, h('div', { class: 'wz-row' }, mark(G[m.id]),
     h('span', { class: 'wz-main' }, h('b', { text: (G[m.id] || {}).name || m.id }), h('small', { text: PASS_STATE_TEXT[m.state] || '' })))))),
-  h('button', { class: 'wz-button imp-primary', type: 'button', 'data-asked-done': '1', onclick: () => { S.asked = null; leave(); }, text: 'Done' })];
+  S.onboarding ? continueButton() : h('button', { class: 'wz-button imp-primary', type: 'button', 'data-asked-done': '1', onclick: () => { S.asked = null; leave(); }, text: 'Done' })];
 }
 /* What one walk step brought in, kept for the walk's done screen (a retry of the same step adds to it). */
 function walkGot() {
@@ -687,8 +691,15 @@ function finishedView() {
     f.marks.map(m => h('li', { 'data-export': m.id, 'data-state': m.state }, h('div', { class: 'wz-row' }, mark(G[m.id]),
       h('span', { class: 'wz-main' }, h('b', { text: (G[m.id] || {}).name || m.id }), h('small', { text: m.state === 'requested' ? 'Export on its way' : 'Later' })))))),
   t.pending.length ? h('div', { class: 'imp-still' }, t.pending.map(x => h('p', { class: 'imp-muted', text: x }))) : null,
-  h('button', { class: 'wz-button secondary imp-wide', type: 'button', 'data-bring-another': '1', onclick: another, text: 'Bring in another source' }),
-  pastButton()];
+  // Inside the onboarding: Continue setup first (the chat's next step), then Bring in another source. No "Already
+  // brought in" link here: the list above already says what came in (Miguel, 17 Dec 2026).
+  S.onboarding ? continueButton() : null,
+  h('button', { class: 'wz-button secondary imp-wide', type: 'button', 'data-bring-another': '1', onclick: another, text: 'Bring in another source' })];
+}
+/* The walk's end inside the shell's chat onboarding (its Importer step is the one on screen, the shell says): one
+ * primary Continue setup, the same as tapping Done, next step in the chat. */
+function continueButton() {
+  return h('button', { class: 'wz-button imp-primary', type: 'button', 'data-continue-setup': '1', onclick: e => { e.currentTarget.disabled = true; tellShell('continue'); }, text: 'Continue setup' });
 }
 /* The Inbox thread opens here: one row per export with its state and Upload (the usual upload, preview and import). */
 function exportsView() {
@@ -1004,6 +1015,21 @@ function doneView() {
 // title, and it tells that step which screen shows, so its own Continue waits while a scan or an import runs and turns
 // primary once something came in. Only the screen's name goes out, never what is in it.
 if (EMBEDDED) document.documentElement.dataset.embedded = '1';
+/* The shell's chat onboarding (wizard-ux core/chat-onboarding.js): the walk's end (walk-done, or hello when everything
+ * was put off) and Continue setup (continue) go to the window holding this pane, only the event's name; it answers whether its Importer step is the one
+ * on screen ({ source: 'wizard-onboarding', step: 'importer', live }), which shows Continue setup. Outside a shell
+ * (standalone, Mac setup) nobody answers and nothing changes. */
+function tellShell(event) {
+  if (window.parent === window) return;
+  try { window.parent.postMessage({ source: 'wizard-importer', event }, location.origin); } catch (e) { /* no shell */ }
+}
+window.addEventListener('message', e => {
+  const d = e.data;
+  if (e.source !== window.parent || !d || d.source !== 'wizard-onboarding' || d.step !== 'importer' || typeof d.live !== 'boolean') return;
+  if (S.onboarding === d.live) return;
+  S.onboarding = d.live;
+  if (S.view === 'finished' || S.view === 'asked') render();
+});
 function tellHost() {
   if (!EMBEDDED || window.parent === window) return;
   try { window.parent.postMessage({ source: 'wizard-importer', view: S.view, imported: S.imports.filter(cameIn).length }, location.origin); } catch (e) { /* no host */ }
@@ -1011,7 +1037,7 @@ function tellHost() {
 for (const ev of ['dragover', 'drop']) document.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop' && e.dataTransfer && e.dataTransfer.files.length) { if (S.view !== 'exports' && (S.view !== 'guide' || PASS_ACCOUNTS.includes(S.source))) { S.source = S.source && !PASS_ACCOUNTS.includes(S.source) ? S.source : 'other'; S.passGuide = ''; go('guide'); } addFiles(e.dataTransfer.files); } });
 $('file').addEventListener('change', e => { addFiles(e.target.files); e.target.value = ''; });
 if (WA) {
-  WA.ready({ name: 'importer', version: '0.1.20' });
+  WA.ready({ name: 'importer', version: '0.1.21' });
   WA.back.register({ canGoBack: () => S.view !== 'home', back });
 } else if (!EMBEDDED) say('Wizard system functions are unavailable. Open the Importer through Wizard.', true, true);
 // Mac setup shows this screen before Wizard's own window exists (no shell, so no WizardApp): it works on its own there.
